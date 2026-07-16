@@ -26,6 +26,7 @@ def ensure_runtime(harness, run: HarnessRun) -> None:
             task_id, harness._workspace_id, run.id, "bolt-native", run.id,
             {"run_id": run.id, "goal": run.goal, "workspace": run.workspace},
         )
+    harness.context_memory.initialize(run.id, workspace_id=harness._workspace_id)
 
 
 def restore_runs(harness) -> None:
@@ -38,6 +39,7 @@ def restore_runs(harness) -> None:
         trace = RepositoryTraceLog(run_id, harness.persistence, run_id)
         with harness._state.lock:
             harness._state.runs[run_id], harness._state.traces[run_id] = run, trace
+        harness.context_memory.initialize(run_id, workspace_id=harness._workspace_id)
         pending_items = payload.get("pending_permissions", [])
         if isinstance(pending_items, list):
             for pending in pending_items:

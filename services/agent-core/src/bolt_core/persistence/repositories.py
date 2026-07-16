@@ -26,12 +26,24 @@ from bolt_core.persistence.errors import (
     RuntimeEventSequenceError, RuntimeSessionClosedError,
 )
 from bolt_core.persistence.execution_records import ExecutionRecordsMixin
+from bolt_core.persistence.context_lease_records import ContextLeaseRecordsMixin
+from bolt_core.persistence.context_snapshot_records import ContextSnapshotRecordsMixin
+from bolt_core.persistence.memory_admission import MemoryAdmissionRecordsMixin
+from bolt_core.persistence.memory_records import MemoryRecordsMixin
 from bolt_core.persistence.runtime_records import RuntimeRecordsMixin
 from bolt_core.persistence.task_records import TaskRecordsMixin
 
 _SQLITE_INTEGER_MAX = 2**63 - 1
 
-class ControlPlaneRepository(TaskRecordsMixin, RuntimeRecordsMixin, ExecutionRecordsMixin):
+class ControlPlaneRepository(
+    ContextLeaseRecordsMixin,
+    ContextSnapshotRecordsMixin,
+    TaskRecordsMixin,
+    RuntimeRecordsMixin,
+    ExecutionRecordsMixin,
+    MemoryRecordsMixin,
+    MemoryAdmissionRecordsMixin,
+):
     def __init__(self, database: Database) -> None:
         self.database = database
 

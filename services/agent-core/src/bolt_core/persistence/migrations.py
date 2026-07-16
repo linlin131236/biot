@@ -225,9 +225,99 @@ def _create_v4_schema(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+_V5_SCHEMA = (
+    """create table memory_records (
+            memory_id text primary key,
+            kind text not null check (kind in ('user_preference', 'project_fact',
+                'architecture_decision', 'failure_lesson', 'procedure', 'task_outcome')),
+            scope text not null check (scope in ('user_global', 'workspace')),
+            workspace_id text references workspaces(workspace_id) on delete restrict,
+            source_session text not null,
+            source_event text not null,
+            subject_key text not null,
+            content text not null,
+            created_at text not null,
+            updated_at text not null,
+            importance real not null check (importance >= 0 and importance <= 1),
+            confidence real not null check (confidence >= 0 and confidence <= 1),
+            last_used_at text,
+            status text not null check (status in ('active', 'disabled', 'deleted', 'superseded')),
+            revision integer not null check (revision >= 0),
+            check ((scope = 'workspace' and workspace_id is not null) or
+                   (scope = 'user_global' and workspace_id is null))
+        )""",
+    """create index idx_memory_records_workspace_status
+        on memory_records(workspace_id, status, kind)""",
+    """create index idx_memory_records_scope_status
+        on memory_records(scope, status, updated_at)""",
+    """create index idx_memory_records_subject
+        on memory_records(scope, workspace_id, kind, subject_key, status)""",
+    """create virtual table memory_records_fts using fts5(
+            content, content='memory_records', content_rowid='rowid', tokenize='unicode61')""",
+    """create trigger memory_records_fts_insert after insert on memory_records begin
+            insert into memory_records_fts(rowid, content) values (new.rowid, new.content);
+        end""",
+    """create trigger memory_records_fts_delete after delete on memory_records begin
+            insert into memory_records_fts(memory_records_fts, rowid, content)
+            values ('delete', old.rowid, old.content);
+        end""",
+    """create trigger memory_records_fts_update after update of content on memory_records begin
+            insert into memory_records_fts(memory_records_fts, rowid, content)
+            values ('delete', old.rowid, old.content);
+            insert into memory_records_fts(rowid, content) values (new.rowid, new.content);
+        end""",
+)
+
+
+def _create_v5_schema(connection: sqlite3.Connection) -> None:
+    for statement in _V5_SCHEMA:
+        connection.execute(statement)
+
+
+_V6_SCHEMA = (
+    """create table context_compaction_leases (
+            session_id text primary key references runtime_sessions(id) on delete cascade,
+            owner_id text not null,
+            expires_at_ms integer not null check (expires_at_ms >= 0),
+            revision integer not null check (revision >= 0)
+        )""",
+)
+
+
+def _create_v6_schema(connection: sqlite3.Connection) -> None:
+    for statement in _V6_SCHEMA:
+        connection.execute(statement)
+
+
+_V7_SCHEMA = (
+    """create table context_snapshots (
+            session_id text not null references runtime_sessions(id) on delete cascade,
+            revision integer not null check (revision >= 0),
+            payload_json text not null,
+            created_at_ms integer not null check (created_at_ms >= 0),
+            primary key (session_id, revision)
+        )""",
+    """create table context_snapshot_heads (
+            session_id text primary key references runtime_sessions(id) on delete cascade,
+            active_revision integer not null check (active_revision >= 0),
+            updated_at_ms integer not null check (updated_at_ms >= 0),
+            foreign key (session_id, active_revision)
+                references context_snapshots(session_id, revision) on delete restrict
+        )""",
+)
+
+
+def _create_v7_schema(connection: sqlite3.Connection) -> None:
+    for statement in _V7_SCHEMA:
+        connection.execute(statement)
+
+
 MIGRATIONS = (
     Migration(1, "initial_control_plane", _create_v1_schema, _V1_SCHEMA),
     Migration(2, "task_closures", _create_v2_schema, _V2_SCHEMA),
     Migration(3, "execution_queue_items", _create_v3_schema, _V3_SCHEMA),
     Migration(4, "execution_handoffs", _create_v4_schema, _V4_SCHEMA),
+    Migration(5, "long_term_memory", _create_v5_schema, _V5_SCHEMA),
+    Migration(6, "context_compaction_leases", _create_v6_schema, _V6_SCHEMA),
+    Migration(7, "atomic_context_snapshots", _create_v7_schema, _V7_SCHEMA),
 )

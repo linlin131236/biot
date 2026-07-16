@@ -22,9 +22,7 @@ _TOKEN_USAGE_KEYS = {
     "tokencount", "tokenbudget", "maxtokens", "inputtokens", "outputtokens", "totaltokens",
     "prompttokens", "completiontokens", "cachedinputtokens", "reasoningtokens",
 }
-_ASSIGNMENT_PATTERN = re.compile(
-    r"(?=(?P<key>[\w.-]+)\s*[:=]\s*\S+)", re.I,
-)
+_ASSIGNMENT_SEPARATOR = re.compile(r"[:=]")
 _AUTH_CREDENTIAL_PATTERN = re.compile(
     r"(?:basic|bearer)\s+(?P<token>\S+)", re.I,
 )
@@ -38,7 +36,6 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _PROVIDER_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}")
 _BACKUP_REASON = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
-
 def validate_workspace_path(value: object) -> str:
     if not isinstance(value, (str, Path)):
         raise ValueError("invalid workspace path")
@@ -46,7 +43,6 @@ def validate_workspace_path(value: object) -> str:
     if not text or _has_control_character(text) or _component_has_forbidden_data(text):
         raise ValueError("invalid workspace path")
     return text
-
 
 def validate_backup_reason(value: object) -> str:
     if (
@@ -56,7 +52,6 @@ def validate_backup_reason(value: object) -> str:
     ):
         raise ValueError("invalid backup reason")
     return value
-
 
 def validate_identifier(value: object) -> str:
     if (
@@ -68,7 +63,6 @@ def validate_identifier(value: object) -> str:
         raise ValueError("invalid identifier")
     return value
 
-
 def validate_provider_slug(value: object) -> str:
     if (
         not isinstance(value, str)
@@ -78,12 +72,17 @@ def validate_provider_slug(value: object) -> str:
         raise ValueError("invalid provider")
     return value
 
-
 def validate_message_content(value: object) -> str:
     if not isinstance(value, str) or _contains_structured_secret(value):
         raise ValueError("message content contains forbidden sensitive value")
     return value
 
+def validate_artifact_content(value: object) -> str:
+    if not isinstance(value, str) or _contains_structured_secret(
+        value, conservative_auth=True
+    ):
+        raise ValueError("artifact content contains forbidden sensitive value")
+    return value
 
 def validate_credential_reference(value: object) -> str | None:
     if value is None:
@@ -98,7 +97,6 @@ def validate_credential_reference(value: object) -> str | None:
         raise ValueError("invalid credential reference")
     return value
 
-
 def validate_json_object(value: object) -> str:
     if not isinstance(value, dict):
         raise ValueError("JSON payload must be an object")
@@ -109,7 +107,6 @@ def validate_json_object(value: object) -> str:
     if len(encoded.encode("utf-8")) > _MAX_JSON_BYTES:
         raise ValueError("JSON payload exceeds size limit")
     return encoded
-
 
 def validate_http_url(value: object) -> str:
     if not isinstance(value, str) or not _is_bounded_url_text(value):
@@ -168,6 +165,7 @@ def _is_sensitive_key(key: str) -> bool:
 def _contains_structured_secret(
     value: str, *, conservative_auth: bool = False,
 ) -> bool:
+    value = _security_normalized(value)
     lowered = value.casefold()
     return (
         "\x00" in value
@@ -195,10 +193,35 @@ def _looks_like_credential_token(token: str) -> bool:
 
 
 def _contains_sensitive_assignment(value: str) -> bool:
-    return any(
-        _is_sensitive_key(match.group("key"))
-        for match in _ASSIGNMENT_PATTERN.finditer(value)
+    value = unicodedata.normalize("NFKC", value)
+    for separator in _ASSIGNMENT_SEPARATOR.finditer(value):
+        end = separator.start()
+        while end > 0 and value[end - 1].isspace():
+            end -= 1
+        start = end
+        while start > 0 and (
+            value[start - 1].isalnum() or value[start - 1] in "_.-"
+        ):
+            start -= 1
+        key = value[start:end]
+        if not key or not _is_sensitive_key(key):
+            continue
+        index = separator.end()
+        while index < len(value) and value[index].isspace():
+            index += 1
+        if index < len(value):
+            return True
+    return False
+
+
+def _security_normalized(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    stripped = "".join(
+        character
+        for character in decomposed
+        if unicodedata.category(character) not in {"Cf", "Mn", "Me"}
     )
+    return unicodedata.normalize("NFKC", stripped)
 
 
 def _has_control_character(value: str) -> bool:

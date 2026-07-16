@@ -214,6 +214,10 @@ def test_is_safe_accepts_normal():
     assert _is_safe_path(Path("/tmp/docs/decisions/test.md"))
 
 
+def test_is_safe_accepts_workspace_under_build_parent():
+    assert _is_safe_path(Path("/tmp/build/project/docs/decisions/test.md"))
+
+
 def test_is_safe_rejects_credentials():
     assert not _is_safe_path(Path("/tmp/credentials.json"))
 

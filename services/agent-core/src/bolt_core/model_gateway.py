@@ -23,6 +23,9 @@ class ModelConfig:
     temperature: float = 0.2
     timeout: float = 120.0
     context_window: int = 8192
+    max_output_tokens: int = 1024
+    context_safety_reserve: int = 512
+    context_trigger_ratio: float = 0.72
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,7 @@ class ModelMessage:
     content: str
     tool_call_id: str | None = None
     tool_calls: list[dict] | None = None
+    metadata: dict | None = None
 
 
 @dataclass(frozen=True)

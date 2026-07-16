@@ -14,7 +14,7 @@ import hashlib
 from pathlib import Path
 
 from bolt_core.atomic_write import atomic_write_text
-from bolt_core.persistence.models import validate_identifier, validate_message_content
+from bolt_core.persistence.models import validate_artifact_content, validate_identifier
 
 _SUMMARY_LIMIT = 512
 _ARTIFACT_PREFIX = "artifact_"
@@ -28,7 +28,7 @@ class ArtifactStore:
         validate_identifier(task_id)
         if not isinstance(output, str):
             raise ValueError("artifact output must be text")
-        validate_message_content(output)
+        validate_artifact_content(output)
         data = output.encode("utf-8")
         digest = hashlib.sha256(data).hexdigest()
         artifact_id = f"{_ARTIFACT_PREFIX}{digest}"

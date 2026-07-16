@@ -5,8 +5,12 @@ from bolt_core.tool_schemas import all_tool_schemas
 
 class Planner:
     def build_request(self, context: ContextPacket, config: ModelConfig) -> ModelRequest:
-        system = ModelMessage("system", _system_prompt())
-        user = ModelMessage("user", _user_prompt(context))
+        system = ModelMessage(
+            "system", _system_prompt(), metadata={"safety_boundary": True}
+        )
+        user = ModelMessage(
+            "user", _user_prompt(context), metadata={"original_goal": True}
+        )
         return ModelRequest([system, user], config)
 
 

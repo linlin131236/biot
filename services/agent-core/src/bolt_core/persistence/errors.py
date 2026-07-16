@@ -4,6 +4,10 @@ class PersistenceConflictError(RuntimeError):
     """A revision no longer matches the durable record."""
 
 
+class MemorySubjectConflictError(PersistenceConflictError):
+    """The active records for one memory subject changed during admission."""
+
+
 class TaskTerminalStateError(RuntimeError):
     """A terminal task cannot be reverted or changed by a later update."""
 

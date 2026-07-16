@@ -1,8 +1,12 @@
 import json
 from dataclasses import dataclass, replace
+from hashlib import sha256
+from time import time_ns
 from typing import Callable
 
 from bolt_core.context_compressor import ContextCompressor
+from bolt_core.context_budget import ContextBudget
+from bolt_core.context_engine import ContextEngine
 from bolt_core.conversation import ConversationMessage
 from bolt_core.context_builder import ContextBuilder
 from bolt_core.model_gateway import DefaultModelGateway, ModelConfig, ModelMessage, ModelRequest, ToolCall
@@ -33,18 +37,32 @@ class AgentLoopResult:
 
 
 class AgentLoop:
-    def __init__(self, gateway=None, context_builder=None, planner=None, verifier=None, context_compressor=None) -> None:
+    def __init__(self, gateway=None, context_builder=None, planner=None, verifier=None,
+                 context_compressor=None, artifact_store=None,
+                 context_repository=None, memory_provider=None) -> None:
+        if (context_repository is None) != (memory_provider is None):
+            raise ValueError("context repository and memory provider must be configured together")
         self.gateway = gateway or DefaultModelGateway()
         self.context_builder = context_builder or ContextBuilder()
         self.planner = planner or Planner()
         self.verifier = verifier or Verifier()
-        self.context_compressor = context_compressor or ContextCompressor()
+        self.context_compressor = context_compressor
+        self.artifact_store = artifact_store
+        self.context_repository = context_repository
+        self.memory_provider = memory_provider
 
     def run_step(self, goal: str, config: ModelConfig, p0_context: dict, trace: TraceLog, submit: Callable[[ToolRequest], ToolResult], memories: list[MemoryRecord] | None = None, locked_workspace: LockedWorkspace | None = None) -> AgentStepResult:
         context = self.context_builder.build(goal, p0_context, trace.events(), memories)
         trace.record("context.built", {"token_budget": context.token_budget, "memory_count": len(context.memory_context)})
         trace.record("planner.started", {})
         request = replace(self.planner.build_request(context, config), locked_workspace=locked_workspace)
+        if self.context_repository is not None:
+            request = replace(
+                request,
+                messages=self._compress_loop_messages(
+                    list(request.messages), context.token_budget, trace, config
+                ),
+            )
         trace.record("planner.completed", {"messages": len(request.messages)})
         trace.record("llm.requested", {"model": config.model})
         response = self.gateway.complete(request)
@@ -60,7 +78,9 @@ class AgentLoop:
         trace.record("context.built", {"token_budget": context.token_budget, "memory_count": len(context.memory_context)})
         trace.record("planner.started", {})
         initial_request = self.planner.build_request(context, config)
-        messages = self._compress_loop_messages(list(initial_request.messages), context.token_budget, trace)
+        messages = self._compress_loop_messages(
+            list(initial_request.messages), context.token_budget, trace, config
+        )
         trace.record("planner.completed", {"messages": len(messages)})
         last_step: AgentStepResult | None = None
         for index in range(max(1, max_steps)):
@@ -76,7 +96,7 @@ class AgentLoop:
                 self._record_model_trace(trace, config.model, response)
                 last_step, new_messages = self._dispatch_model_response_with_messages(response, trace, submit)
                 messages.extend(new_messages)
-                messages = self._compress_loop_messages(messages, context.token_budget, trace)
+                messages = self._compress_loop_messages(messages, context.token_budget, trace, config)
             trace.record("agent.loop.iteration.completed", {"step": index + 1, "status": last_step.status})
             if last_step.status == "completed" and last_step.tool_result is None:
                 trace.record("agent.loop.completed", {"step": index + 1})
@@ -132,41 +152,68 @@ class AgentLoop:
         trace.record("agent.step.completed", {"status": result.status})
         return AgentStepResult(result.status, json.dumps({"tool": call.name, "arguments": call.arguments}), result, None)
 
-    def _compress_loop_messages(self, messages: list[ModelMessage], budget: int, trace: TraceLog) -> list[ModelMessage]:
-        plain: list[tuple[int, ModelMessage]] = [
-            (index, message) for index, message in enumerate(messages) if _is_plain_text_message(message)
+    def _compress_loop_messages(
+        self, messages: list[ModelMessage], budget: int, trace: TraceLog, config: ModelConfig,
+    ) -> list[ModelMessage]:
+        if not messages:
+            return messages
+        if self.context_compressor is not None:
+            compressor = self.context_compressor
+        elif self.artifact_store is not None:
+            compressor = ContextCompressor(
+                artifact_store=self.artifact_store,
+                task_id=trace.run_id,
+            )
+        else:
+            compressor = ContextCompressor()
+        conversation_messages = [
+                ConversationMessage(
+                    message.role,
+                    message.content,
+                    tool_call_id=message.tool_call_id,
+                    tool_calls=message.tool_calls,
+                    metadata=message.metadata or {},
+                )
+                for message in messages
+            ]
+        if self.context_repository is None:
+            compressed = compressor.compress(conversation_messages, budget)
+        else:
+            engine = ContextEngine(
+                self.context_repository, self.memory_provider, compressor,
+                lambda: time_ns() // 1_000_000,
+            )
+            compressed = engine.compact_if_needed(
+                trace.run_id,
+                f"compactor_{sha256(trace.run_id.encode()).hexdigest()[:32]}",
+                conversation_messages,
+                ContextBudget(
+                    config.context_window,
+                    config.max_output_tokens,
+                    config.context_safety_reserve,
+                    config.context_trigger_ratio,
+                ),
+            )
+        result = [
+            ModelMessage(
+                message.role,
+                message.content,
+                message.tool_call_id,
+                message.tool_calls,
+                message.metadata or None,
+            )
+            for message in compressed
         ]
-        if not plain:
+        if result == messages:
             return messages
-
-        compressed = self.context_compressor.compress(
-            [ConversationMessage(message.role, message.content, {}) for _, message in plain],
-            budget,
+        summary = next(
+            (message for message in compressed if message.metadata.get("compressed") is True),
+            None,
         )
-        summary = next((m for m in compressed if m.metadata.get("compressed") is True), None)
-        recent_plain_count = len([m for m in compressed if not m.metadata.get("compressed")])
-        older_plain_count = max(0, len(plain) - recent_plain_count)
-
-        if older_plain_count == 0:
-            # Compressor kept every plain message; nothing to replace or drop
-            return messages
-
-        older_indexes = {index for index, _ in plain[:older_plain_count]}
-        result: list[ModelMessage] = []
-        inserted_summary = False
-        for index, message in enumerate(messages):
-            if index in older_indexes:
-                if not inserted_summary and summary is not None:
-                    result.append(ModelMessage("user", summary.content))
-                    inserted_summary = True
-                # Drop older plain messages; if budget is too tight for a summary
-                # they are silently removed — still better than full context fallback.
-                continue
-            result.append(message)
         trace.record("context.compressed", {
             "before": len(messages),
             "after": len(result),
-            "compressed_messages": older_plain_count,
+            "compressed_messages": max(0, len(messages) - len(result)),
             "has_summary": summary is not None,
         })
         return result
@@ -197,15 +244,20 @@ def _assistant_tool_call_message(response) -> ModelMessage:
 
 
 def _tool_result_message(call: ToolCall, result: ToolResult) -> ModelMessage:
-    return ModelMessage("tool", json.dumps(_tool_result_feedback(result)), tool_call_id=call.id)
+    feedback = {
+        "request_id": result.request_id,
+        "status": result.status,
+        "reason": _safe_feedback_text(result.reason),
+        "output": _safe_feedback_text(result.output, limit=None),
+        "error": _safe_feedback_text(result.error, limit=None),
+    }
+    return ModelMessage("tool", json.dumps(feedback), tool_call_id=call.id)
 
 
-def _safe_feedback_text(value: str | None, limit: int = 2000) -> str | None:
+def _safe_feedback_text(value: str | None, limit: int | None = 2000) -> str | None:
     if value is None:
         return None
     text = redact(value)
-    return text if len(text) <= limit else text[:limit] + "\n[truncated]"
-
-
-def _is_plain_text_message(message: ModelMessage) -> bool:
-    return message.role in {"user", "assistant"} and not message.tool_call_id and not message.tool_calls
+    if limit is None or len(text) <= limit:
+        return text
+    return text[:limit] + "\n[truncated]"

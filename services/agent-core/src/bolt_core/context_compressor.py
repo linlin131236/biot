@@ -9,6 +9,7 @@ Strategy:
 """
 
 from bolt_core.conversation import ConversationMessage
+from bolt_core.persistence.models import validate_artifact_content, validate_identifier
 
 # Characters per token approximation (conservative; real tokenisers vary).
 _TOKEN_ESTIMATE_RATIO = 4
@@ -20,14 +21,32 @@ _MAX_SUMMARY_ENTRIES = 20
 _SUMMARY_HEADER_CHARS = 50
 
 
+class ContextBudgetExceededError(RuntimeError):
+    """Protected context cannot fit within the model input budget."""
+
+
 class ContextCompressor:
-    def __init__(self, recent_window: int = 10) -> None:
+    def __init__(
+        self,
+        recent_window: int = 10,
+        *,
+        artifact_store=None,
+        task_id: str | None = None,
+    ) -> None:
         self._recent_window = recent_window
+        if (artifact_store is None) != (task_id is None):
+            raise ValueError("artifact store and task id must be configured together")
+        if task_id is not None:
+            validate_identifier(task_id)
+        self._artifact_store = artifact_store
+        self._task_id = task_id
 
     def compress(self, messages: list[ConversationMessage],
                  budget: int) -> list[ConversationMessage]:
         if not messages:
             return messages
+        if type(budget) is not int or budget <= 0:
+            raise ValueError("invalid context compression budget")
 
         # 1. Extract system prompt (always first, always kept)
         system_msg = None
@@ -37,7 +56,7 @@ class ContextCompressor:
             rest = messages[1:]
 
         # 2. Truncate oversized tool content before any window calculation
-        rest = [self._truncate_tool_content(msg) for msg in rest]
+        rest = [self._prepare_tool_content(msg) for msg in rest]
 
         # 3. Split into "protected" (permission/failure/evidence) and normal
         protected: list[tuple[int, ConversationMessage]] = []
@@ -51,6 +70,8 @@ class ContextCompressor:
         # 4. Budget accounting: tokens already committed to system + protected
         committed = (self._estimate_tokens(system_msg) if system_msg else 0)
         committed += sum(self._estimate_tokens(msg) for _, msg in protected)
+        if committed > budget:
+            raise ContextBudgetExceededError("protected context exceeds budget")
         remaining = max(0, budget - committed)
 
         # 5. Recent window: fill from newest, stop when budget exhausted
@@ -91,8 +112,7 @@ class ContextCompressor:
         merged = list(recent_normal) + protected
         merged.sort(key=lambda x: x[0])
         result.extend(msg for _, msg in merged)
-
-        return result
+        return self._enforce_final_budget(result, budget)
 
     # ── private helpers ───────────────────────────────────────────────────────
 
@@ -101,6 +121,8 @@ class ContextCompressor:
         """Return window size: most-recent messages fitting within token_budget,
         capped at self._recent_window."""
         if token_budget <= 0:
+            return 0
+        if self._recent_window <= 0:
             return 0
         total = 0
         count = 0
@@ -167,11 +189,89 @@ class ContextCompressor:
             )
         return msg
 
+    def _prepare_tool_content(self, msg: ConversationMessage) -> ConversationMessage:
+        if msg.role != "tool" or len(msg.content) <= _TOOL_CONTENT_LIMIT:
+            return self._truncate_tool_content(msg)
+        try:
+            validate_artifact_content(msg.content)
+        except ValueError:
+            return self._omitted_tool_message(msg)
+        if self._artifact_store is None:
+            return self._truncate_tool_content(msg)
+        try:
+            reference = self._artifact_store.store(self._task_id, msg.content)
+        except ValueError:
+            return self._omitted_tool_message(msg)
+        content = (
+            f"{reference['summary']}\n"
+            f"[tool output artifact: {reference['artifact_id']}; "
+            f"sha256={reference['sha256']}; size={reference['size']}]"
+        )
+        return ConversationMessage(
+            role=msg.role,
+            content=content,
+            tool_call_id=msg.tool_call_id,
+            tool_calls=msg.tool_calls,
+            timestamp=msg.timestamp,
+            metadata={
+                **(msg.metadata or {}),
+                "tool_output_artifact": reference,
+            },
+        )
+
+    @staticmethod
+    def _omitted_tool_message(msg: ConversationMessage) -> ConversationMessage:
+        return ConversationMessage(
+            role=msg.role,
+            content="[tool output omitted by artifact policy]",
+            tool_call_id=msg.tool_call_id,
+            tool_calls=msg.tool_calls,
+            timestamp=msg.timestamp,
+            metadata={
+                **(msg.metadata or {}),
+                "tool_output_artifact_rejected": True,
+            },
+        )
+
     def _is_protected(self, msg: ConversationMessage) -> bool:
         """Messages with permission, safety, or failure metadata must not be compressed away."""
-        safety_keys = {"permission_pending", "step_failed", "permission_denied",
-                       "evidence", "safety_boundary"}
+        if msg.role == "system" or msg.tool_call_id or msg.tool_calls:
+            return True
+        safety_keys = {
+            "permission_pending",
+            "step_failed",
+            "permission_denied",
+            "evidence",
+            "safety_boundary",
+            "original_goal",
+            "workspace_boundary",
+            "current_plan",
+            "unfinished_step",
+            "unresolved_error",
+            "permission_decision",
+            "diff_summary",
+            "test_summary",
+            "image_artifact",
+            "image",
+            "images",
+            "attachment",
+            "attachments",
+        }
         return bool(safety_keys & set((msg.metadata or {}).keys()))
+
+    def _enforce_final_budget(
+        self, messages: list[ConversationMessage], budget: int
+    ) -> list[ConversationMessage]:
+        result = list(messages)
+        while sum(self._estimate_tokens(message) for message in result) > budget:
+            removable = next(
+                (index for index, message in enumerate(result) if not self._is_protected(message)),
+                None,
+            )
+            if removable is None:
+                raise ContextBudgetExceededError("protected context exceeds budget")
+            result.pop(removable)
+        return result
 
     def _build_summary(self, older: list[tuple[int, ConversationMessage]]) -> str:
         parts = []

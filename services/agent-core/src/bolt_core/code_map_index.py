@@ -182,7 +182,10 @@ class CodeMapIndexService:
     def _is_indexable(self, path: Path) -> bool:
         if not path.is_file():
             return False
-        parts = set(path.parts)
+        try:
+            parts = set(path.relative_to(self._workspace).parts)
+        except ValueError:
+            parts = set(path.parts)
         if parts & _EXCLUDED_PARTS:
             return False
         if path.name in _EXCLUDED_FILES or path.name.startswith(".env"):

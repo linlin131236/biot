@@ -1,6 +1,5 @@
 from pathlib import Path
 from uuid import uuid4
-
 from bolt_core.agent_loop import AgentLoop, AgentLoopResult, AgentStepResult
 from bolt_core.conversation import ConversationStore
 from bolt_core.conversation_coordinator import ConversationCoordinator
@@ -12,6 +11,7 @@ from bolt_core.harness_file_changes import (
     queue_file_write,
 )
 from bolt_core.memory_consolidator import MemoryConsolidationResult, MemoryConsolidator
+from bolt_core.local_memory_provider import LocalMemoryProvider
 from bolt_core.memory_store import MemoryRecord, MemoryStore
 from bolt_core.model_settings import ModelSettingsStatus, ModelSettingsStore
 from bolt_core.patch_engine import ChangeSet, apply_change_set, build_change_set
@@ -36,6 +36,7 @@ from bolt_core.persistence.runtime_harness import (
     finish_step_runtime, persist_pending_permission, register_run, restore_runs,
     update_runtime,
 )
+from bolt_core.persistence.artifact_store import ArtifactStore
 class Harness:
     def __init__(self, workspace: str, memory_store: MemoryStore | None = None,
                  memory_db_path: str | None = None,
@@ -49,7 +50,9 @@ class Harness:
         self.permissions = PermissionQueue()
         self.model_settings = ModelSettingsStore(repository=persistence, credential_store=credential_store)
         self.locked_workspace_binding = locked_workspace_binding
-        self.agent_loop = AgentLoop(gateway=model_gateway)
+        artifact_store = ArtifactStore(persistence.database.path.parent.parent) if persistence is not None else None
+        self.context_memory = LocalMemoryProvider(persistence) if persistence is not None else None
+        self.agent_loop = AgentLoop(gateway=model_gateway, artifact_store=artifact_store, context_repository=persistence, memory_provider=self.context_memory)
         self.consolidator = MemoryConsolidator()
         self.terminal = TerminalService(self.workspace)
         self.goal_service = GoalService(self.workspace)
@@ -62,7 +65,6 @@ class Harness:
         self._state = HarnessState(); self.runs = self._state.runs; self.traces = self._state.traces
         self._state_lock = self._state.lock
         restore_runs(self)
-
     def create_run(self, goal: str, workspace: str | None = None) -> HarnessRun:
         run = HarnessRun(id=f"run_{uuid4().hex[:12]}", goal=goal, workspace=resolve_run_workspace(workspace, self.workspace, self.locked_workspace))
         trace = self._register_run(run)
@@ -291,7 +293,6 @@ class Harness:
     def _trace_log(self, run_id: str) -> TraceLog: return self._state.trace(run_id)
     def _register_run(self, run: HarnessRun) -> TraceLog: return register_run(self, run)
     def _ensure_repository_runtime(self, run: HarnessRun) -> None: ensure_runtime(self, run)
-
 
 def _runtime_status(status: str) -> str:
     return "completed" if status == "completed" else "failed"

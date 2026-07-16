@@ -148,6 +148,18 @@ def test_no_managed_runtime_payload_in_index():
     assert svc._is_indexable(payload) is False
 
 
+def test_workspace_parent_named_build_does_not_exclude_project_files(tmp_path):
+    workspace = tmp_path / "build" / "project"
+    source = workspace / "services" / "agent-core" / "src" / "bolt_core"
+    source.mkdir(parents=True)
+    (workspace / "package.json").write_text("{}", encoding="utf-8")
+    (source / "harness.py").write_text("class Harness:\n    pass\n", encoding="utf-8")
+
+    svc = CodeMapIndexService(workspace)
+
+    assert svc.build_index() == 1
+
+
 # ── Safety: read-only ─────────────────────────────────────────────────
 
 def test_service_has_no_write_methods():

@@ -7,6 +7,7 @@ from bolt_core.failure_memory_index import (
     FailureMemoryIndexService,
     FailureRecord,
     _M64_CATEGORIES,
+    _is_safe_path,
 )
 
 
@@ -135,6 +136,10 @@ def test_no_secret_in_failure_output():
         assert not re.search(r'sk-[a-z0-9]{20,}', text), f"API key in {r.failure_id}"
         assert not re.search(r'akia[a-z0-9]{16}', text), f"AWS key in {r.failure_id}"
         assert "private key" not in text
+
+
+def test_is_safe_accepts_workspace_under_build_parent():
+    assert _is_safe_path(Path("/tmp/build/project/docs/phase-001-review-gate.md"))
 
 
 # ── Service: category alignment with M64 ────────────────────────────────

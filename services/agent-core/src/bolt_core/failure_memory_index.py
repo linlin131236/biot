@@ -65,7 +65,10 @@ _EXCLUDED_FILES = {
 
 
 def _is_safe_path(path: Path) -> bool:
-    parts = set(path.parts)
+    raw_parts = path.parts
+    if "docs" in raw_parts:
+        raw_parts = raw_parts[raw_parts.index("docs"):]
+    parts = set(raw_parts)
     if parts & _EXCLUDED_DIRS:
         return False
     if path.name in _EXCLUDED_FILES or path.name.startswith(".env"):

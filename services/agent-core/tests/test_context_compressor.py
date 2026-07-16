@@ -1,3 +1,4 @@
+
 from bolt_core.conversation import ConversationMessage
 from bolt_core.context_compressor import ContextCompressor, _TOOL_CONTENT_LIMIT, _TOKEN_ESTIMATE_RATIO
 
