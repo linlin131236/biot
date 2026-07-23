@@ -23,6 +23,7 @@ from bolt_core.runtime.hermes_release_catalog import HermesReleaseCatalog
 from bolt_core.runtime.model_access import RuntimeModelAccessBroker, RuntimeModelPolicy
 from bolt_core.runtime.model_rpc import RuntimeModelRpc
 from bolt_core.runtime.process_supervisor import RuntimeProcessSupervisor
+from bolt_core.runtime_bundle_copy import copy_runtime_tree
 from bolt_core.runtime_token_store import RuntimeTokenStore
 
 
@@ -111,7 +112,7 @@ def _real_hermes_runtime(tmp_path, model_policy_factory, model_rpc, on_session_c
     source = Path(__file__).parents[1] / "src" / "bolt_core" / "runtime-releases" / release.artifact_relative_path
     managed_root = tmp_path / "managed"
     installation = managed_root / "hermes" / release.manifest.implementation_version
-    shutil.copytree(source, installation)
+    copy_runtime_tree(source, installation)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "README.md").write_text("# Local provider E2E\n", encoding="utf-8")
@@ -232,7 +233,7 @@ def _overlay_payload_from_environment():
 
 def _managed_overlay_copy(tmp_path, payload):
     installation = tmp_path / "managed" / "hermes" / payload.name
-    shutil.copytree(payload, installation)
+    copy_runtime_tree(payload, installation)
     return installation
 
 
@@ -242,7 +243,7 @@ def test_bundled_hermes_acp_check_runs_from_a_catalog_verified_managed_install(t
     managed_root = tmp_path / "managed"
     installation = managed_root / "hermes" / release.manifest.implementation_version
     assert not list(source.rglob("__pycache__"))
-    shutil.copytree(source, installation)
+    copy_runtime_tree(source, installation)
 
     executable = release.manifest.verify_installation(
         managed_root, installation, require_complete_tree=True,
@@ -268,11 +269,14 @@ def test_bundled_managed_hermes_uses_only_core_owned_model_authority(tmp_path, m
     _capture_safe_stderr(monkeypatch, stderr_chunks)
     gateway = _RecordingCoreGateway()
     rpc = RuntimeModelRpc(RuntimeModelProxy(RuntimeTokenStore(lambda: datetime.now(UTC)), gateway))
-    policy = RuntimeModelPolicy(
-        "local-profile", ("/v1/chat/completions",), 4,
-        datetime.now(UTC) + timedelta(minutes=2), 1, 128_000,
+    runtime = _real_hermes_runtime(
+        tmp_path,
+        lambda _session: RuntimeModelPolicy(
+            "local-profile", ("/v1/chat/completions",), 4,
+            datetime.now(UTC) + timedelta(minutes=2), 1, 128_000,
+        ),
+        rpc,
     )
-    runtime = _real_hermes_runtime(tmp_path, lambda _session: policy, rpc)
     session = None
     try:
         try:

@@ -19,6 +19,7 @@ from bolt_core.goal_service import GoalService
 from bolt_core.goal_coordinator import GoalCoordinator
 from bolt_core.harness_state import HarnessRun, HarnessState
 from bolt_core.permission_gate import PermissionGate
+from bolt_core.permission_audit_log import PermissionAuditLog
 from bolt_core.permission_queue import PendingPermission, PermissionQueue
 from bolt_core.perception import PerceptionService
 from bolt_core.path_guard import PathGuard
@@ -31,6 +32,7 @@ from bolt_core.tool_protocol import ToolRequest, ToolResult
 from bolt_core.trace import TraceEvent, TraceLog
 from bolt_core.workspace_lock import resolve_run_workspace
 from bolt_core.workspace_credential_gate import LockedWorkspace
+from bolt_core.worktree_service import WorktreeService
 from bolt_core.persistence.runtime_harness import (
     assert_run_open, clear_pending_permission, ensure_runtime, finish_runtime,
     finish_step_runtime, persist_pending_permission, register_run, restore_runs,
@@ -43,7 +45,8 @@ class Harness:
                  task_closure_service: TaskClosureService | None = None,
                  locked_workspace: str | None = None, model_gateway=None,
                  locked_workspace_binding: LockedWorkspace | None = None, persistence=None,
-                 credential_store=None) -> None:
+                 credential_store=None, use_task_worktrees: bool = False,
+                 permission_audit_log: PermissionAuditLog | None = None) -> None:
         self.workspace = str(Path(workspace).resolve())
         self.locked_workspace = str(Path(locked_workspace).resolve()) if locked_workspace else None
         self.memory = memory_store or MemoryStore(memory_db_path)
@@ -59,6 +62,8 @@ class Harness:
         self.task_closure_service = task_closure_service; self.task_closure_recorder = TaskClosureRecorder(task_closure_service)
         self.persistence = persistence
         self._workspace_id = persistence.save_workspace(self.workspace) if persistence is not None else None
+        self._use_task_worktrees = use_task_worktrees
+        self.permission_audit_log = permission_audit_log or PermissionAuditLog()
         self.conversation_store = None if persistence is not None else ConversationStore(str(Path(self.workspace) / ".bolt" / "conversations.db"))
         self.conversations = ConversationCoordinator(self.workspace, persistence, self.conversation_store)
         self.goals = GoalCoordinator(self.workspace, persistence, self.goal_service)
@@ -66,7 +71,9 @@ class Harness:
         self._state_lock = self._state.lock
         restore_runs(self)
     def create_run(self, goal: str, workspace: str | None = None) -> HarnessRun:
-        run = HarnessRun(id=f"run_{uuid4().hex[:12]}", goal=goal, workspace=resolve_run_workspace(workspace, self.workspace, self.locked_workspace))
+        run_id = f"run_{uuid4().hex[:12]}"
+        run_workspace = self._prepare_run_workspace(run_id, workspace)
+        run = HarnessRun(id=run_id, goal=goal, workspace=run_workspace)
         trace = self._register_run(run)
         self._ensure_repository_runtime(run)
         trace.record("run.created", {"goal": goal, "workspace": run.workspace})
@@ -76,7 +83,7 @@ class Harness:
     def register_internal_run(self, run_id: str, goal: str, workspace: str | None = None) -> HarnessRun:
         if run_id in self._state.runs:
             return self._state.runs[run_id]
-        run = HarnessRun(id=run_id, goal=goal, workspace=resolve_run_workspace(workspace, self.workspace, self.locked_workspace))
+        run = HarnessRun(id=run_id, goal=goal, workspace=self._prepare_run_workspace(run_id, workspace))
         trace = self._register_run(run)
         self._ensure_repository_runtime(run)
         trace.record("run.created", {"goal": goal, "workspace": run.workspace})
@@ -89,6 +96,13 @@ class Harness:
             self._trace_log(run_id).record("tool.requested", {"tool": request.tool})
             decision = PermissionGate(self._workspace(run_id)).evaluate(request)
             self._trace_log(run_id).record("permission.evaluated", {"status": decision.status})
+            self.permission_audit_log.append(
+                runtime_id=run_id,
+                subject=f"{request.tool}.{request.operation}",
+                risk=decision.action,
+                decision=decision.status,
+                payload=request.payload,
+            )
             if decision.status == "denied":
                 return self._record_task_closure_tool_result(run_id, self._deny(request, decision.reason))
             if decision.action == "allow":
@@ -113,6 +127,13 @@ class Harness:
             item = self.permissions.approve(request_id)
             clear_pending_permission(self, item.run_id, item.request_id)
             self._trace_log(item.run_id).record("permission.approved", {"request_id": request_id})
+            self.permission_audit_log.append(
+                runtime_id=item.run_id,
+                subject=f"{item.tool}.{item.operation}",
+                risk="approval",
+                decision="approved",
+                payload={"request_id": item.request_id},
+            )
             if item.tool == "file.write":
                 return self._apply_file_write(item)
             if item.tool == "file.patch":
@@ -126,6 +147,13 @@ class Harness:
             item = self.permissions.reject(request_id)
             clear_pending_permission(self, item.run_id, item.request_id)
             self._trace_log(item.run_id).record("permission.rejected", {"request_id": request_id})
+            self.permission_audit_log.append(
+                runtime_id=item.run_id,
+                subject=f"{item.tool}.{item.operation}",
+                risk="approval",
+                decision="rejected",
+                payload={"request_id": item.request_id},
+            )
             if item.tool in ("file.write", "file.patch"):
                 self._trace_log(item.run_id).record("change.rejected", {"request_id": request_id})
             return ToolResult.rejected(request_id, "rejected by user")
@@ -210,17 +238,65 @@ class Harness:
                 finish_runtime(self, run_id, _runtime_status(result.status))
         return result
 
-    def terminal_poll(self, session_id: str) -> dict:
-        return self.terminal.poll(session_id)
+    def terminal_poll(self, session_id: str, run_id: str | None = None) -> dict:
+        result = self.terminal.poll(session_id, run_id)
+        self._audit_terminal_action(run_id, "terminal.poll.poll", result, {"session_id": session_id})
+        return result
 
-    def terminal_kill(self, session_id: str) -> dict:
-        return self.terminal.kill(session_id)
+    def terminal_kill(self, session_id: str, run_id: str | None = None) -> dict:
+        if run_id is not None:
+            assert_run_open(self, run_id)
+        result = self.terminal.kill(session_id, run_id)
+        self._audit_terminal_action(run_id, "terminal.kill.kill", result, {"session_id": session_id})
+        return result
 
-    def terminal_list(self) -> list[dict]:
-        return self.terminal.list_sessions()
+    def terminal_stdin(self, session_id: str, text: str,
+                       run_id: str | None = None) -> dict:
+        if run_id is not None:
+            assert_run_open(self, run_id)
+        result = self.terminal.write_stdin(session_id, text, run_id)
+        payload = {"session_id": session_id, "bytes": len(text.encode("utf-8", "replace"))}
+        self._audit_terminal_action(run_id, "terminal.stdin.write", result, payload)
+        return result
 
-    def terminal_output(self, session_id: str) -> dict:
-        return self.terminal.full_output(session_id)
+    def terminal_resize(self, session_id: str, cols: int, rows: int,
+                        run_id: str | None = None) -> dict:
+        if run_id is not None:
+            assert_run_open(self, run_id)
+        result = self.terminal.resize(session_id, cols, rows, run_id)
+        payload = {"session_id": session_id, "cols": cols, "rows": rows}
+        self._audit_terminal_action(run_id, "terminal.resize.resize", result, payload)
+        return result
+
+    def terminal_list(self, run_id: str | None = None) -> list[dict]:
+        return self.terminal.list_sessions(run_id)
+
+    def terminal_output(self, session_id: str, run_id: str | None = None,
+                        offset: int = 0, limit: int | None = None) -> dict:
+        result = self.terminal.full_output(session_id, run_id, offset, limit)
+        payload = {"session_id": session_id, "offset": offset, "limit": limit}
+        self._audit_terminal_action(run_id, "terminal.output.read", result, payload)
+        return result
+
+    def close_run(self, run_id: str) -> dict:
+        self._run(run_id)
+        result = self.terminal.close_task(run_id)
+        self._trace_log(run_id).record("run.closed", result)
+        self.permission_audit_log.append(
+            runtime_id=run_id, subject="run.close.close", risk="terminal",
+            decision="executed", payload=result,
+        )
+        if self.persistence is not None and run_id != "run_execution_bridge":
+            finish_runtime(self, run_id, "cancelled")
+        return {"run_id": run_id, **result}
+
+    def _audit_terminal_action(self, run_id, subject: str, result: dict, payload: dict) -> None:
+        if run_id is None or result.get("status") == "unknown":
+            return
+        self.permission_audit_log.append(
+            runtime_id=run_id, subject=subject, risk="terminal",
+            decision="executed", payload=payload,
+        )
 
     def _record_task_closure_tool_result(self, run_id: str, result: ToolResult) -> ToolResult:
         if self.task_closure_service:
@@ -252,7 +328,11 @@ class Harness:
     def _execute(self, run_id: str, request: ToolRequest) -> ToolExecution:
         self._trace_log(run_id).record("tool.execution.started", {"request_id": request.id})
         if request.tool in ("terminal.spawn", "terminal.poll", "terminal.kill"):
-            execution = self.terminal.execute_tool(request)
+            if request.tool == "terminal.spawn" and "workdir" not in request.payload:
+                payload = dict(request.payload)
+                payload["workdir"] = self._workspace(run_id)
+                request = ToolRequest(request.id, request.tool, request.operation, payload)
+            execution = self.terminal.execute_tool(request, run_id)
         elif request.tool in ("web.search", "web.extract"):
             execution = ReadOnlyToolExecutor(self._workspace(run_id)).execute(request)
         else:
@@ -293,6 +373,17 @@ class Harness:
     def _trace_log(self, run_id: str) -> TraceLog: return self._state.trace(run_id)
     def _register_run(self, run: HarnessRun) -> TraceLog: return register_run(self, run)
     def _ensure_repository_runtime(self, run: HarnessRun) -> None: ensure_runtime(self, run)
+
+    def _prepare_run_workspace(self, run_id: str, workspace: str | None) -> str:
+        source_workspace = resolve_run_workspace(workspace, self.workspace, self.locked_workspace)
+        if not self._use_task_worktrees:
+            return source_workspace
+        if self.persistence is None or self._workspace_id is None:
+            raise ValueError("task worktrees require persistence")
+        record = WorktreeService(
+            source_workspace, repository=self.persistence, workspace_id=self._workspace_id,
+        ).create_task_worktree(run_id)
+        return str(record.worktree_path)
 
 def _runtime_status(status: str) -> str:
     return "completed" if status == "completed" else "failed"

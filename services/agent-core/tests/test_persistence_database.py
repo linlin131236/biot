@@ -204,6 +204,14 @@ def test_backups_created_in_the_same_second_never_overwrite_each_other(tmp_path)
     assert second.exists()
 
 
+def test_database_open_uses_compact_backup_name_for_windows_long_data_root(tmp_path):
+    database = Database.open(tmp_path / ("d" * 100))
+
+    assert database.state is PersistenceState.READY
+    backup = database.create_backup("before-test")
+    assert backup.exists()
+
+
 def test_second_writer_waits_for_committed_transaction_without_losing_its_write(tmp_path):
     database = Database.open(tmp_path / "user-data")
     started = threading.Event()

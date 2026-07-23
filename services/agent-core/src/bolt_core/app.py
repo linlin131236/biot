@@ -128,6 +128,11 @@ from bolt_core.profile_model_gateway import SavedProfileModelGateway
 from bolt_core.runtime_control_plane import RuntimeControlPlane
 from bolt_core.runtime.model_rpc import RuntimeModelRpc
 from bolt_core.runtime.hermes_release_catalog import HermesReleaseCatalog
+from bolt_core.permission_audit_api import create_permission_audit_router
+from bolt_core.sandbox_api import create_sandbox_router
+from bolt_core.mcp_api import create_mcp_router
+from bolt_core.mcp_client_manager import McpClientManager
+from bolt_core.mcp_registry import McpRegistry
 from bolt_core.app_routes import register as register_simple_routes
 def create_app(
     execution_audit_path: str | Path | None = None,
@@ -141,6 +146,9 @@ def create_app(
     model_gateway=None, locked_workspace_binding=None, credential_store=None,
     managed_runtime_root: str | Path | None = None,
     bundled_runtime_root: str | Path | None = None,
+    use_task_worktrees: bool = False,
+    sandbox_capabilities=None,
+    mcp_client_manager: McpClientManager | None = None,
 ) -> FastAPI:
     runtime_control_plane = None
 
@@ -176,6 +184,10 @@ def create_app(
 
     install_local_api_auth(app, local_api_token or os.environ.get("BOLT_AGENT_CORE_TOKEN"), require_token=require_local_api_token)
     workspace_root, locked_workspace = resolve_app_workspace(project_dir, os.environ.get("BOLT_WORKSPACE"), lock_default_workspace)
+    managed_mcp = mcp_client_manager or McpClientManager(
+        McpRegistry(), workspace=workspace_root, credential_store=credential_store,
+    )
+    app.state.mcp_client_manager = managed_mcp
     audit_path = (
         resolve_execution_audit_path(execution_audit_path, workspace_root)
         if persistence is None
@@ -217,7 +229,7 @@ def create_app(
         )
         execution_queue_service = ExecutionQueueService(None)
         execution_handoff_service = ExecutionHandoffService(None)
-    harness = Harness(workspace=str(workspace_root), task_closure_service=task_closure_service, locked_workspace=locked_workspace, locked_workspace_binding=locked_workspace_binding, model_gateway=model_gateway, persistence=persistence, credential_store=credential_store)
+    harness = Harness(workspace=str(workspace_root), task_closure_service=task_closure_service, locked_workspace=locked_workspace, locked_workspace_binding=locked_workspace_binding, model_gateway=model_gateway, persistence=persistence, credential_store=credential_store, use_task_worktrees=use_task_worktrees)
     app.state.harness = harness
     runtime_registry = RuntimeRegistry()
     native_runtime = BoltNativeRuntime()
@@ -334,7 +346,11 @@ def create_app(
     app.include_router(create_readonly_tool_runner_router())
     app.include_router(create_write_tool_proposal_router())
     app.include_router(create_patch_proposal_router())
-    app.include_router(create_approval_apply_router(project_dir=str(project_dir or Path.cwd()), gate_service=gate_freeze_service))
+    app.include_router(create_approval_apply_router(
+        project_dir=str(project_dir or Path.cwd()),
+        gate_service=gate_freeze_service,
+        workspace_resolver=lambda run_id: harness.runs[run_id].workspace if run_id in harness.runs else None,
+    ))
     app.include_router(create_test_runner_integration_router())
     app.include_router(create_tool_ecosystem_dogfood_router())
     app.include_router(create_tool_call_eval_router())
@@ -403,6 +419,9 @@ def create_app(
         workspace_id=closure_workspace_id,
     ))
     app.include_router(create_desktop_beta_dogfood_router())
+    app.include_router(create_permission_audit_router(harness.permission_audit_log))
+    app.include_router(create_sandbox_router(sandbox_capabilities))
+    app.include_router(create_mcp_router(managed_mcp, harness))
     app.include_router(create_product_workbench_router(str(project_dir or Path.cwd())))
     app.include_router(create_product_workbench_dogfood_router(str(project_dir or Path.cwd())))
     app.include_router(create_desktop_beta_ship_router(str(project_dir or Path.cwd())))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 
@@ -88,19 +89,19 @@ class HermesManifest:
     def verify_installation(
         self, managed_root: Path, installation: Path, *, require_complete_tree: bool = False,
     ) -> Path:
-        root = managed_root.resolve()
-        raw_candidate = installation.absolute()
+        root = _filesystem_path(managed_root.resolve())
+        raw_candidate = _filesystem_path(installation.absolute())
         _reject_reparse_path(root, raw_candidate)
-        candidate = raw_candidate.resolve()
+        candidate = _filesystem_path(raw_candidate.resolve())
         if not _within(candidate, root):
             raise ValueError("installation must be inside managed runtime root")
         if require_complete_tree and not self.files:
             raise ValueError("Hermes installation inventory is unavailable")
         executable = candidate / self.executable_relative_path
         _reject_reparse_path(root, executable)
-        if not executable.is_file():
+        if not _is_file(executable):
             raise ValueError("Hermes executable is missing")
-        digest = sha256(executable.read_bytes()).hexdigest()
+        digest = sha256(_read_bytes(executable)).hexdigest()
         if digest != self.executable_sha256:
             raise ValueError("Hermes executable SHA-256 mismatch")
         if require_complete_tree:
@@ -110,16 +111,22 @@ class HermesManifest:
     def _verify_file_inventory(self, root: Path, installation: Path) -> None:
         expected = {item.relative_path: item.sha256 for item in self.files}
         actual: dict[str, Path] = {}
-        for path in installation.rglob("*"):
-            relative = path.relative_to(installation).as_posix()
-            if path.is_symlink() or _is_reparse_point(path):
-                raise ValueError("Hermes installation cannot use a reparse point")
-            if path.is_dir():
-                continue
-            if not path.is_file():
-                raise ValueError("Hermes installation contains an unsupported file")
-            _reject_reparse_path(root, path)
-            actual[relative] = path
+        walk_root = _filesystem_path(installation)
+        for directory, directories, filenames in os.walk(walk_root):
+            parent = Path(directory)
+            for name in directories:
+                path = parent / name
+                if _is_symlink(path) or _is_reparse_point(path):
+                    raise ValueError("Hermes installation cannot use a reparse point")
+            for name in filenames:
+                path = parent / name
+                relative = path.relative_to(walk_root).as_posix()
+                if _is_symlink(path) or _is_reparse_point(path):
+                    raise ValueError("Hermes installation cannot use a reparse point")
+                if not _is_file(path):
+                    raise ValueError("Hermes installation contains an unsupported file")
+                _reject_reparse_path(root, path)
+                actual[relative] = path
         for relative in actual:
             if relative not in expected:
                 raise ValueError("Hermes installation contains an unexpected file")
@@ -127,7 +134,7 @@ class HermesManifest:
             path = actual.get(relative)
             if path is None:
                 raise ValueError("Hermes installation is missing a required file")
-            if sha256(path.read_bytes()).hexdigest() != expected_hash:
+            if sha256(_read_bytes(path)).hexdigest() != expected_hash:
                 raise ValueError("Hermes installation file SHA-256 mismatch")
 
 
@@ -165,19 +172,49 @@ def _within(path: Path, root: Path) -> bool:
     return True
 
 
+def _filesystem_path(path: Path) -> Path:
+    value = os.fspath(path)
+    if os.name != "nt" or len(value) < 240 or value.startswith("\\\\?\\"):
+        return Path(value)
+    if value.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + value[2:])
+    return Path("\\\\?\\" + value)
+
+
+def _exists(path: Path) -> bool:
+    return os.path.exists(_filesystem_path(path))
+
+
+def _is_symlink(path: Path) -> bool:
+    return os.path.islink(_filesystem_path(path))
+
+
+def _is_dir(path: Path) -> bool:
+    return os.path.isdir(_filesystem_path(path))
+
+
+def _is_file(path: Path) -> bool:
+    return os.path.isfile(_filesystem_path(path))
+
+
+def _read_bytes(path: Path) -> bytes:
+    with open(_filesystem_path(path), "rb") as stream:
+        return stream.read()
+
+
 def _reject_reparse_path(root: Path, path: Path) -> None:
     if not _within(path.absolute(), root):
         raise ValueError("executable must be inside managed runtime root")
     current = root
     for component in path.relative_to(root).parts:
         current /= component
-        if not current.exists():
+        if not _exists(current):
             return
-        if current.is_symlink() or _is_reparse_point(current):
+        if _is_symlink(current) or _is_reparse_point(current):
             raise ValueError("Hermes executable cannot use a reparse point")
 
 
 def _is_reparse_point(path: Path) -> bool:
-    attributes = getattr(path.stat(), "st_file_attributes", 0)
+    attributes = getattr(os.stat(_filesystem_path(path)), "st_file_attributes", 0)
     flag = getattr(__import__("stat"), "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     return bool(attributes & flag)

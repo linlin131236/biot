@@ -130,14 +130,37 @@ class ApprovalApplyEngine:
                     reason=f"apply 前路径安全校验失败: {check.reason}（文件: {tf}）",
                 )
 
-        # ── 10. Block dangerous operations ──
+        # ── 9b. Block dangerous operations before accepting any approval binding ──
         if proposal.operation_type == "delete":
             return ApplyResult(
                 success=False, proposal_id=proposal_id,
                 reason="删除操作不在本 milestone 自动执行范围内。请用户手动审查后执行。",
             )
 
-        # ── 11. Split diff by file, then apply each to its target ──
+        # ── 9c. Approval always binds the exact file set and pre-apply hashes ──
+        target_files = set(proposal.target_files)
+        approved_files = approval_record.get("approved_files")
+        if not isinstance(approved_files, list) or set(approved_files) != target_files:
+            return ApplyResult(
+                success=False, proposal_id=proposal_id,
+                reason="批准文件集合不匹配当前提案目标文件",
+            )
+        target_hashes = approval_record.get("target_hashes")
+        if not isinstance(target_hashes, dict) or set(target_hashes) != target_files:
+            return ApplyResult(
+                success=False, proposal_id=proposal_id,
+                reason="target_hashes 必须精确覆盖批准文件集合",
+            )
+        for tf, target_path in safe_targets.items():
+            expected_hash = target_hashes[tf]
+            actual_hash = _sha256_file(target_path) if target_path.exists() else None
+            if actual_hash != expected_hash:
+                return ApplyResult(
+                    success=False, proposal_id=proposal_id,
+                    reason=f"目标文件 hash 已变化，拒绝应用: {tf}",
+                )
+
+        # ── 10. Split diff by file, then apply each to its target ──
         file_diffs = self._split_diff_by_file(proposal.diff_preview)
         if not file_diffs:
             return ApplyResult(
@@ -367,3 +390,11 @@ class ApprovalApplyEngine:
             if in_file and line.startswith("+"):
                 lines.append(line[1:])
         return "\n".join(lines) + "\n"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

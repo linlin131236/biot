@@ -1,4 +1,5 @@
 from bolt_core.background_executor import BackgroundExecutor
+import sys
 import time
 
 
@@ -130,6 +131,35 @@ def test_background_kill_releases_ref(tmp_path):
     killed = executor.kill(result.session_id)
     assert killed.status == "killed"
     assert result.session_id not in executor._processes
+
+
+def test_background_kill_terminates_child_process_tree(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    marker = workspace / "child-leaked.txt"
+    child = workspace / "child.py"
+    parent = workspace / "parent.py"
+    child.write_text(
+        "import pathlib, sys, time\n"
+        "time.sleep(2)\n"
+        "pathlib.Path(sys.argv[1]).write_text('leaked', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    parent.write_text(
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, {str(child)!r}, {str(marker)!r}])\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    executor = BackgroundExecutor(str(workspace))
+
+    result = executor.spawn(f'"{sys.executable}" "{parent}"', str(workspace))
+    time.sleep(0.5)
+    killed = executor.kill(result.session_id)
+    time.sleep(3)
+
+    assert killed.status == "killed"
+    assert not marker.exists()
 
 
 def test_background_rejects_shell_control_syntax(tmp_path):

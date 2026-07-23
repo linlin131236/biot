@@ -15,19 +15,19 @@ def register(app, harness, result_ingestion, checkpoint_service, checkpoint_work
 
     @app.get("/terminal")
     def terminal_list() -> list[dict]:
-        return harness.terminal_list()
+        raise HTTPException(status_code=410, detail="use run-scoped terminal API")
 
     @app.post("/terminal/{session_id}/poll")
     def terminal_poll(session_id: str) -> dict:
-        return harness.terminal_poll(session_id)
+        raise HTTPException(status_code=410, detail="use run-scoped terminal API")
 
     @app.post("/terminal/{session_id}/kill")
     def terminal_kill(session_id: str) -> dict:
-        return harness.terminal_kill(session_id)
+        raise HTTPException(status_code=410, detail="use run-scoped terminal API")
 
     @app.get("/terminal/{session_id}/output")
     def terminal_output(session_id: str) -> dict:
-        return harness.terminal_output(session_id)
+        raise HTTPException(status_code=410, detail="use run-scoped terminal API")
 
     @app.post("/goals")
     def create_goal(payload: dict) -> dict:

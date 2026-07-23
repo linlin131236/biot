@@ -32,6 +32,7 @@ from bolt_core.persistence.memory_admission import MemoryAdmissionRecordsMixin
 from bolt_core.persistence.memory_records import MemoryRecordsMixin
 from bolt_core.persistence.runtime_records import RuntimeRecordsMixin
 from bolt_core.persistence.task_records import TaskRecordsMixin
+from bolt_core.persistence.worktree_records import WorktreeRecordsMixin
 
 _SQLITE_INTEGER_MAX = 2**63 - 1
 
@@ -43,6 +44,7 @@ class ControlPlaneRepository(
     ExecutionRecordsMixin,
     MemoryRecordsMixin,
     MemoryAdmissionRecordsMixin,
+    WorktreeRecordsMixin,
 ):
     def __init__(self, database: Database) -> None:
         self.database = database

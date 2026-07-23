@@ -31,6 +31,7 @@ import { AutoFixPanel } from './AutoFixPanel';
 import { AutoContinuePanel } from './AutoContinuePanel';
 import { AutonomousLoopPanel } from './AutonomousLoopPanel';
 import { DesktopBetaShipPanel } from './DesktopBetaShipPanel';
+import { TaskRuntimeSafetyPanel } from './TaskRuntimeSafetyPanel';
 import { fetchMemoryDecisions, fetchMemoryFailures, fetchMemoryPreferences, fetchProjectProfile, fetchCodeMapEntries, fetchMultiAgentRoles, fetchSubtasksBoard, fetchSubtasks, fetchTaskHome, fetchPermissionCenter, approvePermissionFromCenter, rejectPermissionFromCenter, fetchAuditTimeline, fetchDiagnosticsCenter, fetchMultiTaskQueue, fetchFailureExplanation, fetchSessionRecovery, fetchSettingsTools, fetchPatchList, fetchPatchPreview, fetchProductWorkbench, fetchTestRunnerAvailable, runTest, fetchTestRunnerHistory, createResearchBrief, executeResearch, fetchResearchScopes, executeBuilderTask, fetchBuilderProposals, reviewBuilderOutput, fetchReviewVerdictLabel, runOrchestrator, fetchOrchestratorRoles, sleepAgent, wakeAgent, fetchSleepWakeStatus, freezeGate, unfreezeGate, fetchGateStatus, verifyTools, autoFixReviewFindings, autoContinueOrchestration, fetchAutoContinueStatus, runAutonomousLoop } from './harnessClientAutonomy';
 import type { AgentLoopResult } from '@bolt/shared';
 import type { Goal, GoalEvidence, SteeringResult, TaskClosureEvidence, TaskTemplate, TimelineEvent, VerificationAssessment, VerificationPlan, ExecutionQueueItem, ExecutionHandoffRecord, ExecutionAuditTimelineEvent, ExecutionAuditDiagnostic, ExecutionAuditIntegrity } from '@bolt/shared/autonomy';
@@ -78,6 +79,7 @@ export function PanelsSection({ runId, goalInfo, unfinishedGoals, workspace, fet
   }
   return (
     <>
+      <TaskRuntimeSafetyPanel runId={runId} fetcher={fetcher} />
       <ProductWorkbenchPanel api={{ fetchProductWorkbench: () => fetchProductWorkbench(fetcher) }} />
       <TaskHomePanel api={{ fetchTaskHome: () => fetchTaskHome(fetcher) }} />
       <PermissionCenterPanel api={{

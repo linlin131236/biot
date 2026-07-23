@@ -1,4 +1,5 @@
 """API tests for approval-gated patch apply."""
+import hashlib
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -54,6 +55,19 @@ def _client(store: WriteProposalStore, tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
+def _exact_approval(store: WriteProposalStore, proposal_id: str, root: Path) -> dict:
+    proposal = store.get(proposal_id)
+    assert proposal is not None
+    target_hashes = {}
+    for relative_path in proposal.target_files:
+        target = root / relative_path
+        target_hashes[relative_path] = hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None
+    return {
+        "approved_files": list(proposal.target_files),
+        "target_hashes": target_hashes,
+    }
+
+
 def test_apply_api_injects_human_actor_and_ignores_request_actor(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "main.py").write_text("print('old')\n", encoding="utf-8")
@@ -62,7 +76,10 @@ def test_apply_api_injects_human_actor_and_ignores_request_actor(tmp_path):
 
     response = client.post(
         "/tools/approval/apply",
-        json={"proposal_id": proposal_id, "approval": {"actor": "agent", "scope": "wrong"}},
+        json={
+            "proposal_id": proposal_id,
+            "approval": {**_exact_approval(store, proposal_id, tmp_path), "actor": "agent", "scope": "wrong"},
+        },
     )
 
     assert response.status_code == 200
@@ -79,7 +96,7 @@ def test_apply_api_preserves_forged_rejection(tmp_path):
 
     response = client.post(
         "/tools/approval/apply",
-        json={"proposal_id": proposal_id, "approval": {"forged": True}},
+        json={"proposal_id": proposal_id, "approval": {**_exact_approval(store, proposal_id, tmp_path), "forged": True}},
     )
 
     assert response.status_code == 400
@@ -87,8 +104,8 @@ def test_apply_api_preserves_forged_rejection(tmp_path):
     assert (tmp_path / "src" / "main.py").read_text(encoding="utf-8") == "print('old')\n"
 
 
-def test_apply_api_injects_approval_when_client_sends_empty(tmp_path):
-    """API layer must inject actor=human and scope=proposal_id even when client sends empty approval."""
+def test_apply_api_rejects_unbound_approval(tmp_path):
+    """Server actor injection does not replace file/hash binding from the human review UI."""
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "main.py").write_text("print('old')\n", encoding="utf-8")
     store, proposal_id = _approved_store(tmp_path)
@@ -99,10 +116,9 @@ def test_apply_api_injects_approval_when_client_sends_empty(tmp_path):
         json={"proposal_id": proposal_id},
     )
 
-    assert response.status_code == 200
-    body = response.json()
-    assert body["result"]["audit_record"]["actor"] == "human"
-    assert body["result"]["audit_record"]["proposal_id"] == proposal_id
+    assert response.status_code == 400
+    assert "批准文件集合" in response.json()["detail"]
+    assert (tmp_path / "src" / "main.py").read_text(encoding="utf-8") == "print('old')\n"
 
 
 def test_apply_api_returns_chinese_error_on_stale_proposal(tmp_path, monkeypatch):
@@ -115,8 +131,37 @@ def test_apply_api_returns_chinese_error_on_stale_proposal(tmp_path, monkeypatch
 
     response = client.post(
         "/tools/approval/apply",
-        json={"proposal_id": proposal_id, "approval": {"actor": "human", "scope": proposal_id}},
+        json={"proposal_id": proposal_id, "approval": _exact_approval(store, proposal_id, tmp_path)},
     )
 
     assert response.status_code == 400
     assert "过期" in response.json()["detail"]
+
+
+def test_apply_api_uses_server_resolved_run_workspace(tmp_path):
+    source = tmp_path / "source"
+    worktree = tmp_path / "worktree"
+    for root in (source, worktree):
+        (root / "src").mkdir(parents=True)
+        (root / "src" / "main.py").write_text("print('old')\n", encoding="utf-8")
+    store, proposal_id = _approved_store(source)
+    app = FastAPI()
+    app.include_router(create_approval_apply_router(
+        store=store,
+        project_dir=str(source),
+        workspace_resolver=lambda run_id: str(worktree) if run_id == "run_123" else None,
+    ))
+    client = TestClient(app)
+
+    response = client.post(
+        "/tools/approval/apply",
+        json={
+            "proposal_id": proposal_id,
+            "run_id": "run_123",
+            "approval": _exact_approval(store, proposal_id, worktree),
+        },
+    )
+
+    assert response.status_code == 200
+    assert (worktree / "src" / "main.py").read_text(encoding="utf-8") == "print('new')\n"
+    assert (source / "src" / "main.py").read_text(encoding="utf-8") == "print('old')\n"

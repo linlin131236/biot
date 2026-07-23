@@ -15,6 +15,7 @@ from bolt_core.runtime.events import RuntimeEvent, RuntimeEventKind, RuntimeEven
 from bolt_core.runtime.model_access import RuntimeModelPolicy
 from bolt_core.runtime.workspace_projection import WorkspaceProjectionError
 from bolt_core.runtime.hermes_release_catalog import HermesReleaseCatalog, HermesReleaseUnavailable
+from bolt_core.runtime_bundle_copy import copy_runtime_tree
 
 
 class RuntimeControlPlaneError(RuntimeError):
@@ -145,7 +146,7 @@ class RuntimeControlPlane:
         if staging.exists():
             raise RuntimeControlPlaneError("install_conflict")
         try:
-            shutil.copytree(source, staging, symlinks=False)
+            copy_runtime_tree(source, staging)
             from bolt_core.runtime.hermes_installer import HermesInstaller
 
             HermesInstaller(self._managed_root, self._running_hermes_versions).install_release(release)

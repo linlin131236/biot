@@ -46,3 +46,13 @@ def test_atomic_write_json_cleans_temporary_file_when_replace_fails(tmp_path, mo
         atomic_write.atomic_write_json(target, {"state": "pending"})
 
     assert list(tmp_path.glob(".state.json.*.tmp")) == []
+
+
+def test_atomic_write_supports_windows_long_temporary_name(tmp_path):
+    nested = tmp_path / ("a" * 80) / ("b" * 80)
+    target = nested / ("artifact_" + "c" * 64)
+
+    atomic_write.atomic_write_text(target, "durable")
+
+    with open(atomic_write._filesystem_path(target), encoding="utf-8") as stream:
+        assert stream.read() == "durable"

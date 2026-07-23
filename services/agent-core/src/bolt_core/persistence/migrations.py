@@ -312,6 +312,25 @@ def _create_v7_schema(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+_V8_SCHEMA = (
+    """create table task_worktrees (
+            task_id text primary key,
+            workspace_id text not null references workspaces(workspace_id) on delete restrict,
+            revision integer not null check (revision >= 0),
+            payload_json text not null,
+            created_at text not null,
+            updated_at text not null
+        )""",
+    """create index idx_task_worktrees_workspace
+        on task_worktrees(workspace_id, created_at, task_id)""",
+)
+
+
+def _create_v8_schema(connection: sqlite3.Connection) -> None:
+    for statement in _V8_SCHEMA:
+        connection.execute(statement)
+
+
 MIGRATIONS = (
     Migration(1, "initial_control_plane", _create_v1_schema, _V1_SCHEMA),
     Migration(2, "task_closures", _create_v2_schema, _V2_SCHEMA),
@@ -320,4 +339,5 @@ MIGRATIONS = (
     Migration(5, "long_term_memory", _create_v5_schema, _V5_SCHEMA),
     Migration(6, "context_compaction_leases", _create_v6_schema, _V6_SCHEMA),
     Migration(7, "atomic_context_snapshots", _create_v7_schema, _V7_SCHEMA),
+    Migration(8, "task_worktrees", _create_v8_schema, _V8_SCHEMA),
 )

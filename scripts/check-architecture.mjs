@@ -3,7 +3,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const ignored = new Set(['node_modules', 'dist', 'dist-electron', '.venv', '.git', '__pycache__', '.pytest_cache', 'runtime-releases']);
+const ignored = new Set(['node_modules', 'dist', 'dist-electron', '.venv', '.git', '__pycache__', '.pytest_cache', 'runtime-releases', '.test-tmp', '.review-tmp']);
 const sourceExts = new Set(['.py', '.ts', '.tsx', '.js', '.jsx']);
 const failures = [];
 

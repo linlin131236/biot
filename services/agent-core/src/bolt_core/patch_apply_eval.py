@@ -6,6 +6,7 @@ Does NOT modify real project files.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -103,6 +104,16 @@ def _apply(store, engine, case_dir, targets, diff, op_type, approval) -> tuple:
         return (False, "; ".join(v.errors), [])
     pid = v.proposal.proposal_id
     _approve(store, pid)
+    if approval:
+        target_hashes = {}
+        for relative_path in v.proposal.target_files:
+            target = case_dir / relative_path
+            target_hashes[relative_path] = hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None
+        approval = {
+            **approval,
+            "approved_files": list(v.proposal.target_files),
+            "target_hashes": target_hashes,
+        }
     result = engine.apply(pid, approval)
     fc = result.audit_record.get("files_changed", []) if result.success else []
     return (result.success, result.reason, fc)

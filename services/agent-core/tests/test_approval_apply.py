@@ -1,4 +1,5 @@
 """Tests for ApprovalApplyEngine – with real file write verification."""
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,19 @@ def make_modify_diff(old_line: str, new_line: str) -> str:
     )
 
 
+def exact_approval(root: Path, proposal) -> dict:
+    target_hashes = {}
+    for relative_path in proposal.target_files:
+        target = root / relative_path
+        target_hashes[relative_path] = hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None
+    return {
+        "actor": "human",
+        "scope": proposal.proposal_id,
+        "approved_files": list(proposal.target_files),
+        "target_hashes": target_hashes,
+    }
+
+
 class TestApprovalApply:
     # ── Real file write ──
 
@@ -73,7 +87,7 @@ class TestApprovalApply:
 
         store, prop = make_store_with_approved(tmp_path)
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         assert result.success is True
         # Verify file was actually modified
@@ -97,7 +111,7 @@ class TestApprovalApply:
         )
         store, prop = make_store_with_approved(tmp_path, diff_preview=diff)
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         assert result.success is True
         new_content = (tmp_path / "src" / "main.py").read_text(encoding="utf-8")
@@ -120,7 +134,7 @@ class TestApprovalApply:
             diff_preview=diff,
         )
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         assert result.success is True
         new_file = tmp_path / "src" / "new_file.py"
@@ -135,11 +149,24 @@ class TestApprovalApply:
 
         store, prop = make_store_with_approved(tmp_path)
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         assert result.success is True
         assert result.audit_record["files_changed"] == ["src/main.py"]
         assert result.audit_record["result"] == "applied"
+
+    def test_apply_rejects_approval_without_exact_file_and_hash_binding(self, tmp_path):
+        (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+        target = tmp_path / "src" / "main.py"
+        target.write_text("print('hello')\n", encoding="utf-8")
+        store, prop = make_store_with_approved(tmp_path)
+        engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
+
+        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+
+        assert result.success is False
+        assert "批准文件集合" in result.reason
+        assert target.read_text(encoding="utf-8") == "print('hello')\n"
 
     # ── Existing security tests (updated) ──
 
@@ -207,10 +234,48 @@ class TestApprovalApply:
         assert result.success is False
         assert "伪造" in result.reason
 
+    def test_approved_file_set_must_cover_every_target(self, tmp_path):
+        (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src" / "main.py").write_text("print('hello')\n", encoding="utf-8")
+        store, prop = make_store_with_approved(tmp_path)
+        engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
+
+        result = engine.apply(
+            prop.proposal_id,
+            {"actor": "human", "scope": prop.proposal_id, "approved_files": []},
+        )
+
+        assert result.success is False
+        assert "批准文件集合" in result.reason
+        assert (tmp_path / "src" / "main.py").read_text(encoding="utf-8") == "print('hello')\n"
+
+    def test_apply_rejects_target_hash_mismatch(self, tmp_path):
+        (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+        target = tmp_path / "src" / "main.py"
+        target.write_text("print('hello')\n", encoding="utf-8")
+        expected_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+        store, prop = make_store_with_approved(tmp_path)
+        engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
+        target.write_text("print('tampered')\n", encoding="utf-8")
+
+        result = engine.apply(
+            prop.proposal_id,
+            {
+                "actor": "human",
+                "scope": prop.proposal_id,
+                "approved_files": ["src/main.py"],
+                "target_hashes": {"src/main.py": expected_hash},
+            },
+        )
+
+        assert result.success is False
+        assert "hash" in result.reason.lower()
+        assert target.read_text(encoding="utf-8") == "print('tampered')\n"
+
     def test_delete_operation_blocked(self, tmp_path):
         store, prop = make_store_with_approved(tmp_path, operation_type=OP_DELETE, risk_level=RISK_HIGH)
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
         assert result.success is False
         assert "删除" in result.reason
 
@@ -219,7 +284,7 @@ class TestApprovalApply:
         store, prop = make_store_with_approved(tmp_path)
         # Don't create src/main.py
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
         assert result.success is False
         assert "不存在" in result.reason
 
@@ -245,7 +310,7 @@ class TestApprovalApply:
             diff_preview=diff_for_a,
         )
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         # Must FAIL: diff has only a.py, but target_files includes b.py
         assert result.success is False
@@ -277,7 +342,7 @@ class TestApprovalApply:
             diff_preview=diff_with_extra,
         )
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         # Must FAIL: diff references secret.py which is not in target_files
         assert result.success is False
@@ -307,7 +372,7 @@ class TestApprovalApply:
             diff_preview=diff_two_files,
         )
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         assert result.success is True
         a_content = (tmp_path / "src" / "a.py").read_text(encoding="utf-8")
@@ -330,7 +395,7 @@ class TestApprovalApply:
         monkeypatch.setattr("os.replace", fail_replace)
         store, prop = make_store_with_approved(tmp_path)
         engine = ApprovalApplyEngine(store=store, project_dir=str(tmp_path))
-        result = engine.apply(prop.proposal_id, {"actor": "human", "scope": prop.proposal_id})
+        result = engine.apply(prop.proposal_id, exact_approval(tmp_path, prop))
 
         assert result.success is False
         assert "replace failed" in result.reason

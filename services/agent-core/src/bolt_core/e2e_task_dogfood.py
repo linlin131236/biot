@@ -5,6 +5,7 @@ Verifies happy path, no-approval path, stale path, and audit chain completeness.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,6 +14,19 @@ from bolt_core.write_tool_proposal import (
     OP_CREATE, OP_MODIFY, RISK_LOW, STATUS_APPROVED, STATUS_STALE,
     WriteProposal, WriteProposalStore,
 )
+
+
+def _exact_approval(case_dir: Path, proposal) -> dict:
+    target_hashes = {}
+    for relative_path in proposal.target_files:
+        target = case_dir / relative_path
+        target_hashes[relative_path] = hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None
+    return {
+        "actor": "human",
+        "scope": proposal.proposal_id,
+        "approved_files": list(proposal.target_files),
+        "target_hashes": target_hashes,
+    }
 
 _DIFF_ADD_HELLO = (
     "--- a/src/greeting.py\n"
@@ -139,7 +153,7 @@ class E2ETaskDogfoodService:
         steps.append("4. 模拟用户批准 → 已批准")
 
         # Step 5: Apply
-        result = engine.apply(pid, {"actor": "human", "scope": pid})
+        result = engine.apply(pid, _exact_approval(case_dir, v.proposal))
         if not result.success:
             return E2EDogfoodResult("happy_path", False, steps + [f"5. apply失败: {result.reason}"], False)
         steps.append(f"5. 应用补丁 → {len(result.audit_record.get('files_changed', []))}个文件已变更")
@@ -211,7 +225,7 @@ class E2ETaskDogfoodService:
         _stale(store, pid)
         steps.append("1. 创建并标记过期提案 → 成功")
 
-        result = engine.apply(pid, {"actor": "human", "scope": pid})
+        result = engine.apply(pid, _exact_approval(case_dir, v.proposal))
         if result.success:
             return E2EDogfoodResult("stale_path", False,
                                     steps + ["过期提案apply成功 → 安全漏洞"], False)
@@ -236,7 +250,7 @@ class E2ETaskDogfoodService:
         _approve(store, pid)
         steps.append("1. 提案已批准 → 就绪")
 
-        result = engine.apply(pid, {"actor": "human", "scope": pid})
+        result = engine.apply(pid, _exact_approval(case_dir, v.proposal))
         if not result.success:
             return E2EDogfoodResult("create_and_audit", False,
                                     steps + [f"apply失败: {result.reason}"], False)
