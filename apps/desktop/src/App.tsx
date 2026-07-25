@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FolderOpen, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { MemorySnapshot, ModelSettings, PendingPermission, ToolResult } from '@bolt/shared';
 import type { Goal } from '@bolt/shared/autonomy';
@@ -9,7 +9,7 @@ import { loadDesktopSession, saveDesktopSession, type DesktopSession } from './d
 import { fetchCoreHealth } from './coreClient';
 import { createAgentCoreFetcher } from './agentCoreAuth';
 import { fetchRuntimeStatuses, type RuntimeStatus } from './runtimeClient';
-import { decidePermission, evaluateWorkflowReview, executeWorkflowStep, loadModelSettings, maintainMemory, refreshWorkflow, startWorkflowRun, storeModelSettings, createWorkflowGoal, fetchWorkflowTimeline, loadDesktopSettings, storeDesktopSettings, addWorkspaceToHistory, loadRecentSessions, loadWorkspaceStatus } from './workflowClient';
+import { decidePermission, evaluateWorkflowReview, executeWorkflowRun, executeWorkflowStep, loadModelSettings, maintainMemory, refreshWorkflow, startWorkflowRun, storeModelSettings, createWorkflowGoal, fetchWorkflowTimeline, loadDesktopSettings, storeDesktopSettings, addWorkspaceToHistory, loadRecentSessions, loadWorkspaceStatus } from './workflowClient';
 import { PanelsSection } from './PanelsSection';
 import { LiquidGlassWorkbench } from './LiquidGlassWorkbench';
 import type { ThemeMode } from './LiquidGlassTypes';
@@ -50,6 +50,8 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
   const [unfinishedGoals, setUnfinishedGoals] = useState<Goal[]>([]);
   const [runtimeStatuses, setRuntimeStatuses] = useState<RuntimeStatus[]>([]);
   const [projectProfile, setProjectProfile] = useState<Record<string, unknown> | null>(null);
+  const [isStartingRun, setIsStartingRun] = useState(false);
+  const runStartInFlight = useRef(false);
   const [filePath, setFilePath] = useState('');
   const [oldText, setOldText] = useState('');
   const [newText, setNewText] = useState('');
@@ -125,7 +127,26 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
   }
 
   async function startRun() {
-    await guarded(async () => { const run = await startWorkflowRun(goal || '继续任务', session.workspacePath, fetcher); dispatch({ type: 'harness.run.created', runId: run.id }); saveSession({ ...session, lastRunId: run.id }); }, '无法创建任务。');
+    if (runStartInFlight.current) return;
+    runStartInFlight.current = true;
+    setIsStartingRun(true);
+    try {
+      await guarded(async () => {
+        const run = await startWorkflowRun(goal || '继续任务', session.workspacePath, fetcher);
+        dispatch({ type: 'harness.run.created', runId: run.id });
+        saveSession({ ...session, lastRunId: run.id });
+        const { loop, refresh, refreshFailed } = await executeWorkflowRun(run.id, 10, fetcher);
+        if (loop.last_step) {
+          dispatch({ type: 'agent.step.recorded', result: loop.last_step });
+          if (loop.last_step.tool_result) dispatch({ type: 'tool.result.recorded', result: loop.last_step.tool_result });
+        }
+        applyRefresh(refresh);
+        if (refreshFailed) setError('任务已执行，状态刷新暂不可用。');
+      }, '无法启动任务执行。');
+    } finally {
+      runStartInFlight.current = false;
+      setIsStartingRun(false);
+    }
   }
 
   async function createGoal() {
@@ -225,6 +246,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
         settings={settings}
         runtimeStatuses={runtimeStatuses}
         projectProfile={projectProfile}
+        isStartingRun={isStartingRun}
         refreshRuntimeStatuses={refreshRuntimeStatuses}
         fetcher={fetcher}
         error={error ? <div className="error"><AlertTriangle size={16} />{error}</div> : null}

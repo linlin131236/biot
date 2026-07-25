@@ -35,6 +35,7 @@ export interface LiquidGlassWorkbenchProps {
   settings: DesktopSettingsStatus | null;
   runtimeStatuses: RuntimeStatus[];
   projectProfile: Record<string, unknown> | null;
+  isStartingRun: boolean;
   refreshRuntimeStatuses: () => void;
   fetcher: Fetcher;
 }
@@ -64,6 +65,7 @@ export interface LiquidGlassHomeProps {
   runId: string | null;
   runtimeStatuses?: RuntimeStatus[];
   projectProfile?: Record<string, unknown> | null;
+  isStartingRun?: boolean;
   refreshRuntimeStatuses?: () => void;
   error?: ReactNode;
   toolFlow?: ReactNode;

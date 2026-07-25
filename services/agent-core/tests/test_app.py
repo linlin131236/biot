@@ -167,6 +167,27 @@ async def test_harness_api_executes_readonly_search_immediately():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("max_steps", [0, -1, 11, True, "2"])
+async def test_harness_api_rejects_unbounded_or_non_integer_agent_loop_requests(max_steps):
+    async with _client() as client:
+        run_id = (await client.post("/harness/runs", json={"goal": "bounded loop"})).json()["id"]
+        response = await client.post(f"/harness/runs/{run_id}/agent-loops", json={"max_steps": max_steps})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "max_steps must be an integer between 1 and 10"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("max_steps", [1, 10])
+async def test_harness_api_accepts_agent_loop_step_boundaries(max_steps):
+    async with _client() as client:
+        run_id = (await client.post("/harness/runs", json={"goal": "bounded loop"})).json()["id"]
+        response = await client.post(f"/harness/runs/{run_id}/agent-loops", json={"max_steps": max_steps})
+
+    assert response.status_code == 200
+
+
+@pytest.mark.anyio
 async def test_harness_api_shell_execute_requires_approval_then_runs(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

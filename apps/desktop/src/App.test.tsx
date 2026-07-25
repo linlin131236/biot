@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { App } from './App';
 
@@ -275,10 +275,10 @@ describe('App', () => {
     expect(screen.getByText(/\+new/)).toBeInTheDocument();
   });
 
-  it('starts a run and executes an agent step from the workbench', async () => {
+  it('starts a user-requested bounded agent loop from the workbench without auto-approving writes', async () => {
     const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
       if (input.endsWith('/harness/runs')) return Promise.resolve(json({ id: 'run_9', goal: 'fix bug', workspace: 'C:/Projects/Bolt' }));
-      if (input.endsWith('/agent-steps')) return Promise.resolve(json({ status: 'executed', model_output: '{}', tool_result: { request_id: 'tool_1', status: 'executed', reason: 'ok', output: 'done' } }));
+      if (input.endsWith('/agent-loops')) return Promise.resolve(json({ status: 'pending_permission', steps: 1, last_step: { status: 'pending_permission', model_output: '{}', tool_result: { request_id: 'tool_1', status: 'pending_permission', reason: 'workspace write', output: '等待批准' } } }));
       if (input.endsWith('/trace')) return Promise.resolve(json([{ run_id: 'run_9', sequence: 1, type: 'run.created', payload: {} }]));
       if (input.endsWith('/permissions/pending')) return Promise.resolve(json([]));
       if (input.includes('/execution-queue') || input.includes('/execution-handoffs')) return Promise.resolve(json([]));
@@ -292,10 +292,59 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '开始任务' }));
     expect(await screen.findByText('run_9')).toBeInTheDocument();
     expect(fetcher).toHaveBeenCalledWith('/harness/runs', expect.objectContaining({ body: JSON.stringify({ goal: 'fix bug', workspace: 'C:/Projects/Bolt' }) }));
-
-    fireEvent.click(screen.getByRole('button', { name: '执行一步' }));
-    expect(await screen.findByText('done')).toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledWith('/harness/runs/run_9/agent-loops', expect.objectContaining({ body: JSON.stringify({ max_steps: 10 }) }));
+    expect(await screen.findByText('等待批准')).toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([path]) => String(path).endsWith('/approve'))).toBe(false);
     expect(localStorage.getItem('bolt.desktop.session')).toContain('run_9');
+  });
+
+  it('keeps the completed loop result visible when a follow-up refresh fails', async () => {
+    const coreFetcher = withCoreDefaults(async (input: string) => {
+      if (input.endsWith('/harness/runs')) return json({ id: 'run_refresh', goal: 'fix bug', workspace: 'C:/Projects/Bolt' });
+      if (input.endsWith('/agent-loops')) return json({ status: 'pending_permission', steps: 1, last_step: { status: 'pending_permission', model_output: '{}', tool_result: { request_id: 'tool_refresh', status: 'pending_permission', reason: 'workspace write', output: '等待人工批准' } } });
+      if (input.endsWith('/trace')) throw new Error('refresh unavailable');
+      return json({});
+    });
+    const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith('/permissions/pending')) return json([{
+        id: 'perm_refresh', run_id: 'run_refresh', request_id: 'tool_refresh', tool: 'file.write', operation: 'write', payload: {}, action: 'confirm_with_diff', reason: 'workspace write', status: 'pending_permission',
+      }]);
+      return coreFetcher(input, init);
+    });
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt', lastRunId: null }));
+
+    render(<App fetcher={fetcher} />);
+    fireEvent.click(screen.getByRole('button', { name: '开始任务' }));
+
+    expect(await screen.findByText('等待人工批准')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '批准' })).toBeInTheDocument();
+    expect(screen.getByText('任务已执行，状态刷新暂不可用。')).toBeInTheDocument();
+    expect(localStorage.getItem('bolt.desktop.session')).toContain('run_refresh');
+  });
+
+  it('does not start overlapping agent loops when the user clicks start twice', async () => {
+    let resolveLoop: ((response: Response) => void) | undefined;
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
+      if (input.endsWith('/harness/runs')) return json({ id: 'run_once', goal: 'fix bug', workspace: 'C:/Projects/Bolt' });
+      if (input.endsWith('/agent-loops')) return new Promise<Response>((resolve) => { resolveLoop = resolve; });
+      if (input.endsWith('/trace')) return json([]);
+      if (input.endsWith('/permissions/pending')) return json([]);
+      if (input.endsWith('/memory')) return json({ records: [], p0_context: { unresolved_failures: [], hard_constraints: [] } });
+      return json({});
+    }));
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt', lastRunId: null }));
+
+    render(<App fetcher={fetcher} />);
+    const start = screen.getByRole('button', { name: '开始任务' });
+    fireEvent.click(start);
+    await vi.waitFor(() => expect(start).toBeDisabled());
+    fireEvent.click(start);
+
+    await vi.waitFor(() => expect(fetcher.mock.calls.filter(([path]) => path === '/harness/runs').length).toBe(1));
+    await act(async () => {
+      resolveLoop?.(json({ status: 'completed', steps: 1, last_step: { status: 'completed', model_output: 'done', tool_result: null } }));
+    });
+    expect(fetcher.mock.calls.filter(([path]) => path === '/harness/runs/run_once/agent-loops')).toHaveLength(1);
   });
 
   it('refreshes trace and approves permissions', async () => {

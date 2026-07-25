@@ -1,6 +1,6 @@
-import type { AgentStepResult, HarnessRun, MemoryConsolidationResult, MemorySnapshot, ModelSettings, ModelSettingsStatus, PendingPermission, ToolResult, TraceEvent } from '@bolt/shared';
+import type { AgentLoopResult, AgentStepResult, HarnessRun, MemoryConsolidationResult, MemorySnapshot, ModelSettings, ModelSettingsStatus, PendingPermission, ToolResult, TraceEvent } from '@bolt/shared';
 import type { Goal, Checkpoint } from '@bolt/shared/autonomy';
-import { approvePermission, consolidateMemory, createHarnessRun, fetchHarnessTrace, fetchMemorySnapshot, fetchModelSettingsStatus, fetchPendingPermissions, rejectPermission, runAgentStep, runDocumentGardener, saveModelSettings, saveDesktopSettings as harnessSaveDesktopSettings, fetchDesktopSettings as harnessFetchDesktopSettings, saveDesktopApiKey as harnessSaveDesktopApiKey, deleteDesktopApiKey as harnessDeleteDesktopApiKey, addWorkspaceHistory as harnessAddWorkspaceHistory, fetchRecentSessions as harnessFetchRecentSessions, fetchWorkspaceStatus as harnessFetchWorkspaceStatus, submitToolRequest } from './harnessClient';
+import { approvePermission, consolidateMemory, createHarnessRun, fetchHarnessTrace, fetchMemorySnapshot, fetchModelSettingsStatus, fetchPendingPermissions, rejectPermission, runAgentLoop, runAgentStep, runDocumentGardener, saveModelSettings, saveDesktopSettings as harnessSaveDesktopSettings, fetchDesktopSettings as harnessFetchDesktopSettings, saveDesktopApiKey as harnessSaveDesktopApiKey, deleteDesktopApiKey as harnessDeleteDesktopApiKey, addWorkspaceHistory as harnessAddWorkspaceHistory, fetchRecentSessions as harnessFetchRecentSessions, fetchWorkspaceStatus as harnessFetchWorkspaceStatus, submitToolRequest } from './harnessClient';
 import { createGoal, createCheckpoint, loadCheckpoint, evaluateReview, fetchRunTimeline, createConversation, addMessage } from './harnessClientAutonomy';
 
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
@@ -18,6 +18,24 @@ export async function startWorkflowRun(goal: string, workspace: string, fetcher:
 export async function executeWorkflowStep(runId: string, fetcher: Fetcher): Promise<{ step: AgentStepResult; refresh: WorkflowRefresh }> {
   const step = await runAgentStep(runId, fetcher);
   return { step, refresh: await refreshWorkflow(runId, fetcher) };
+}
+
+export async function executeWorkflowRun(runId: string, maxSteps: number, fetcher: Fetcher): Promise<{ loop: AgentLoopResult; refresh: WorkflowRefresh; refreshFailed: boolean }> {
+  const loop = await runAgentLoop(runId, maxSteps, fetcher);
+  const [trace, memory, permissions] = await Promise.allSettled([
+    fetchHarnessTrace(runId, fetcher),
+    fetchMemorySnapshot(fetcher),
+    fetchPendingPermissions(fetcher),
+  ]);
+  return {
+    loop,
+    refresh: {
+      ...(trace.status === 'fulfilled' ? { trace: trace.value } : {}),
+      ...(memory.status === 'fulfilled' ? { memory: memory.value } : {}),
+      ...(permissions.status === 'fulfilled' ? { permissions: permissions.value } : {}),
+    },
+    refreshFailed: [trace, memory, permissions].some((result) => result.status === 'rejected'),
+  };
 }
 
 export async function refreshWorkflow(runId: string, fetcher: Fetcher): Promise<WorkflowRefresh> {

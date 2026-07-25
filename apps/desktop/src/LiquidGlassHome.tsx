@@ -21,6 +21,7 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
   const hermes = props.runtimeStatuses?.find((runtime) => runtime.runtime_id === 'hermes');
   const runtimeState = runtimeStateLabel(hermes?.state);
   const runStatus = getRunStatus(props.hasWorkspace, coreOnline, props.runId);
+  const executionBusy = props.isStartingRun === true;
   const projectName = props.hasWorkspace ? getProjectName(props.workspacePath) : '等待选择';
   const profile = projectReadiness(props.projectProfile);
   const cockpitItems = [
@@ -123,10 +124,10 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
           <GlassPill tone="warning" icon={<ShieldCheck size={17} />}>完全访问</GlassPill>
           <span className="biotSpacer" />
           <GlassButton onClick={props.createGoal} disabled={!props.hasWorkspace}>目标</GlassButton>
-          <GlassButton onClick={props.startRun} disabled={!props.hasWorkspace}>开始</GlassButton>
-          <GlassButton onClick={props.runStep} disabled={!props.hasWorkspace}>一步</GlassButton>
+          <GlassButton onClick={props.startRun} disabled={!props.hasWorkspace || executionBusy}>{executionBusy ? '执行中' : '开始'}</GlassButton>
+          <GlassButton onClick={props.runStep} disabled={!props.hasWorkspace || executionBusy}>一步</GlassButton>
           <GlassButton className="biotRoundButton" aria-label="语音输入" icon={<Mic size={18} />} disabled />
-          <GlassButton variant="primary" className="biotSendButton" aria-label="发送任务" onClick={props.startRun} disabled={!props.hasWorkspace}>
+          <GlassButton variant="primary" className="biotSendButton" aria-label="发送任务" onClick={props.startRun} disabled={!props.hasWorkspace || executionBusy}>
             <ArrowUp size={22} />
           </GlassButton>
         </GlassToolbar>
@@ -177,9 +178,9 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
       </section>
 
       <section className="biotCommandStrip" aria-label="Agent 快捷操作">
-        <CommandButton onClick={props.startRun} disabled={!props.hasWorkspace}>开始任务</CommandButton>
+        <CommandButton onClick={props.startRun} disabled={!props.hasWorkspace || executionBusy}>{executionBusy ? '执行中' : '开始任务'}</CommandButton>
         <CommandButton onClick={props.createGoal} disabled={!props.hasWorkspace}>创建目标</CommandButton>
-        <CommandButton onClick={props.runStep} disabled={!props.hasWorkspace}>执行一步</CommandButton>
+        <CommandButton onClick={props.runStep} disabled={!props.hasWorkspace || executionBusy}>执行一步</CommandButton>
         <CommandButton onClick={props.refreshTrace}>刷新轨迹</CommandButton>
         <CommandButton onClick={props.refreshMemory}>刷新记忆</CommandButton>
         <CommandButton onClick={props.refreshPermissions}>刷新权限</CommandButton>
@@ -213,7 +214,7 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
       <div className="biotSafetyDock">
         <span><CheckCircle2 size={17} /> 本地</span>
         <span><ShieldCheck size={17} /> 权限安全</span>
-        <span>未自动执行</span>
+        <span>执行需用户启动</span>
         <span>测试待运行</span>
       </div>
 

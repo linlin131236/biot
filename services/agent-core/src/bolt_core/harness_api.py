@@ -36,8 +36,11 @@ def create_harness_router(harness) -> APIRouter:
 
     @router.post("/harness/runs/{run_id}/agent-loops")
     def run_agent_loop(run_id: str, payload: dict | None = None) -> dict:
+        max_steps = (payload or {}).get("max_steps", 10)
+        if type(max_steps) is not int or not 1 <= max_steps <= 10:
+            raise HTTPException(status_code=422, detail="max_steps must be an integer between 1 and 10")
         try:
-            return agent_loop_dict(harness.run_agent_loop(run_id, int((payload or {}).get("max_steps", 50))))
+            return agent_loop_dict(harness.run_agent_loop(run_id, max_steps))
         except RuntimeSessionActionError as exc:
             raise HTTPException(status_code=409, detail="runtime session is closed") from exc
 
