@@ -28,6 +28,19 @@ describe('agent core runtime', () => {
     expect(mainSource).toContain("dataRoot: app.getPath('userData'),");
   });
 
+  it('binds a restarted Core generation to the selected project while retaining the trusted bundled source', () => {
+    const runtime = resolveAgentCoreRuntime({
+      repoRoot: 'C:/Projects/Bolt',
+      workspace: 'D:/Projects/SelectedApp',
+      dataRoot: 'C:/Users/bolt/AppData/Roaming/Bolt',
+      env: {},
+      exists: () => false,
+    });
+
+    expect(runtime.env.BOLT_WORKSPACE).toBe('D:/Projects/SelectedApp');
+    expect(runtime.env.PYTHONPATH).toBe('C:/Projects/Bolt/services/agent-core/src');
+  });
+
   it('strict health accepts only exact HTTP 200 liveness schema without redirects', async () => {
     const originalFetch = globalThis.fetch;
     const fetchMock = vi.fn().mockResolvedValue(new Response('{"status":"ok","service":"bolt-agent-core"}', { status: 200 }));
@@ -134,6 +147,99 @@ describe('agent core runtime', () => {
     expect(secondEnv.BOLT_CORE_STARTUP_ID).toBe('startup-two');
     expect(secondEnv.BOLT_CORE_BOOTSTRAP_KEY).toBe('bootstrap-two');
     expect(secondEnv.BOLT_CORE_BEARER).toBe('bearer-two');
+  });
+
+  it('revokes the old generation and creates a new one when the user changes project', async () => {
+    const children = [1, 2].map((pid) => {
+      const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn>; killed: boolean; pid: number };
+      child.kill = vi.fn(() => { child.killed = true; child.emit('exit', 0, null); });
+      child.killed = false;
+      child.pid = pid;
+      return child;
+    });
+    const workspaces: string[] = [];
+    const runtimeFactory = (workspace?: string) => {
+      workspaces.push(workspace ?? 'C:/Projects/Bolt');
+      return resolveAgentCoreRuntime({
+        repoRoot: 'C:/Projects/Bolt', workspace: workspace ?? 'C:/Projects/Bolt',
+        dataRoot: 'C:/Users/bolt/AppData/Roaming/Bolt', env: {}, exists: () => false,
+      });
+    };
+    let readinessCount = 0;
+    const supervisor = new AgentCoreSupervisor({
+      runtimeFactory,
+      readiness: vi.fn(async (_child, runtime) => ({ generationId: runtime.startupId, endpoint: 'http://127.0.0.1:43123', port: 43123 })),
+      health: vi.fn().mockResolvedValue(true),
+      spawn: vi.fn().mockReturnValueOnce(children[0]).mockReturnValueOnce(children[1]),
+    });
+
+    await supervisor.ensureStarted();
+    await supervisor.restart('D:/Projects/SelectedApp');
+
+    expect(children[0].kill).toHaveBeenCalledOnce();
+    expect(workspaces).toEqual(['C:/Projects/Bolt', 'D:/Projects/SelectedApp']);
+  });
+
+  it('serializes rapid project changes so the newest workspace owns the verified generation', async () => {
+    const children = [1, 2, 3].map((pid) => {
+      const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn>; killed: boolean; pid: number };
+      child.kill = vi.fn(() => { child.killed = true; child.emit('exit', 0, null); });
+      child.killed = false;
+      child.pid = pid;
+      return child;
+    });
+    const workspaces: string[] = [];
+    const supervisor = new AgentCoreSupervisor({
+      runtimeFactory: (workspace?: string) => {
+        const selected = workspace ?? 'C:/Projects/Bolt';
+        workspaces.push(selected);
+        return resolveAgentCoreRuntime({ repoRoot: 'C:/Projects/Bolt', workspace: selected, dataRoot: 'C:/Users/bolt/AppData/Roaming/Bolt', env: {}, exists: () => false });
+      },
+      readiness: vi.fn(async (_child, runtime) => ({ generationId: runtime.startupId, endpoint: `http://127.0.0.1:${43120 + workspaces.indexOf(runtime.env.BOLT_WORKSPACE as string)}`, port: 43123 })),
+      health: vi.fn().mockResolvedValue(true),
+      spawn: vi.fn().mockReturnValueOnce(children[0]).mockReturnValueOnce(children[1]).mockReturnValueOnce(children[2]),
+    });
+
+    await supervisor.ensureStarted();
+    await Promise.all([supervisor.restart('D:/Projects/First'), supervisor.restart('D:/Projects/Latest')]);
+
+    expect(workspaces).toEqual(['C:/Projects/Bolt', 'D:/Projects/First', 'D:/Projects/Latest']);
+    expect(children[0].kill).toHaveBeenCalledOnce();
+    expect(children[1].kill).toHaveBeenCalledOnce();
+    expect(supervisor.getVerifiedGeneration()?.endpoint).toBe('http://127.0.0.1:43122');
+  });
+
+  it('restores the previous verified project when the new Core startup or workspace persistence fails', async () => {
+    const children = [1, 2, 3, 4, 5].map((pid) => {
+      const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn>; killed: boolean; pid: number };
+      child.kill = vi.fn(() => { child.killed = true; child.emit('exit', 0, null); });
+      child.killed = false;
+      child.pid = pid;
+      return child;
+    });
+    const workspaces: string[] = [];
+    let readinessCount = 0;
+    const supervisor = new AgentCoreSupervisor({
+      runtimeFactory: (workspace?: string) => {
+        const selected = workspace ?? 'C:/Projects/Bolt';
+        workspaces.push(selected);
+        return resolveAgentCoreRuntime({ repoRoot: 'C:/Projects/Bolt', workspace: selected, dataRoot: 'C:/Users/bolt/AppData/Roaming/Bolt', env: {}, exists: () => false });
+      },
+      readiness: vi.fn(async (_child, runtime) => {
+        const port = 43120 + readinessCount++;
+        if (runtime.env.BOLT_WORKSPACE === 'D:/Projects/Bad') throw new Error('candidate failed');
+        return { generationId: runtime.startupId, endpoint: `http://127.0.0.1:${port}`, port };
+      }),
+      health: vi.fn().mockResolvedValue(true),
+      spawn: vi.fn().mockReturnValueOnce(children[0]).mockReturnValueOnce(children[1]).mockReturnValueOnce(children[2]).mockReturnValueOnce(children[3]).mockReturnValueOnce(children[4]),
+    });
+
+    await supervisor.ensureStarted();
+    await expect(supervisor.restart('D:/Projects/Bad')).resolves.toMatchObject({ status: 'down' });
+    expect(supervisor.getVerifiedGeneration()?.endpoint).toBe('http://127.0.0.1:43122');
+    await expect(supervisor.restart('D:/Projects/Good', () => { throw new Error('disk full'); })).resolves.toMatchObject({ status: 'down' });
+    expect(workspaces).toEqual(['C:/Projects/Bolt', 'D:/Projects/Bad', 'C:/Projects/Bolt', 'D:/Projects/Good', 'C:/Projects/Bolt']);
+    expect(supervisor.getVerifiedGeneration()?.endpoint).toBe('http://127.0.0.1:43124');
   });
 
   it('requires authenticated readiness before health and exposes only the verified generation', async () => {

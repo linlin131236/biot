@@ -9,7 +9,7 @@ import { loadDesktopSession, saveDesktopSession, type DesktopSession } from './d
 import { fetchCoreHealth } from './coreClient';
 import { createAgentCoreFetcher } from './agentCoreAuth';
 import { fetchRuntimeStatuses, type RuntimeStatus } from './runtimeClient';
-import { decidePermission, evaluateWorkflowReview, executeWorkflowStep, loadModelSettings, maintainMemory, refreshWorkflow, startWorkflowRun, storeModelSettings, createWorkflowGoal, fetchWorkflowTimeline, loadDesktopSettings, storeDesktopSettings, addWorkspaceToHistory, loadRecentSessions } from './workflowClient';
+import { decidePermission, evaluateWorkflowReview, executeWorkflowStep, loadModelSettings, maintainMemory, refreshWorkflow, startWorkflowRun, storeModelSettings, createWorkflowGoal, fetchWorkflowTimeline, loadDesktopSettings, storeDesktopSettings, addWorkspaceToHistory, loadRecentSessions, loadWorkspaceStatus } from './workflowClient';
 import { PanelsSection } from './PanelsSection';
 import { LiquidGlassWorkbench } from './LiquidGlassWorkbench';
 import type { ThemeMode } from './LiquidGlassTypes';
@@ -62,6 +62,18 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
     fetchUnfinishedGoals(fetcher).then((goals) => { if (active) setUnfinishedGoals(goals); }).catch(() => {});
     return () => { active = false; };
   }, [fetcher, session.completed]);
+
+  useEffect(() => {
+    if (!session.completed) return;
+    let active = true;
+    loadWorkspaceStatus(fetcher).then((workspace) => {
+      if (!active || !workspace.accessible || !workspace.path || workspace.path === session.workspacePath) return;
+      const next = { ...session, workspacePath: workspace.path };
+      saveSession(next);
+      dispatch({ type: 'workspace.selected', path: workspace.path });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [fetcher, session, session.completed, session.workspacePath]);
 
   useEffect(() => {
     if (!session.completed) return;
@@ -161,13 +173,17 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
   function saveSession(next: DesktopSession) { saveDesktopSession(next); setSession(next); }
 
   async function changeWorkspace() {
-    const path = await selectWorkspace();
-    if (path) {
-      const next = { ...session, workspacePath: path };
-      saveSession(next);
-      dispatch({ type: 'workspace.selected', path });
-      // Add to recent workspaces history
-      addWorkspaceToHistory(path, fetcher).catch(() => {});
+    if (runId) { setError('请先完成或停止当前任务，再切换项目。'); return; }
+    try {
+      const path = await selectWorkspace();
+      if (path) {
+        const next = { ...session, workspacePath: path };
+        saveSession(next);
+        dispatch({ type: 'workspace.selected', path });
+        addWorkspaceToHistory(path, fetcher).catch(() => {});
+      }
+    } catch {
+      setError('项目打开失败：本地核心服务尚未完成项目切换。');
     }
   }
 
@@ -234,8 +250,12 @@ function FirstRunWizard({ session, onComplete, fetcher, selectWorkspace }: { ses
   const [checkError, setCheckError] = useState<string | null>(null);
 
   async function pickWorkspace() {
-    const path = await selectWorkspace();
-    if (path) setWorkspacePath(path);
+    try {
+      const path = await selectWorkspace();
+      if (path) setWorkspacePath(path);
+    } catch {
+      setCheckError('项目打开失败：本地核心服务尚未完成项目切换。');
+    }
   }
 
   async function runFirstRunChecks() {

@@ -6,6 +6,7 @@ import { waitForReadinessProof } from './agentCoreReadiness.js';
 
 export interface AgentCoreRuntimeOptions {
   repoRoot: string;
+  workspace?: string;
   dataRoot?: string;
   resourcesPath?: string;
   packaged?: boolean;
@@ -59,7 +60,7 @@ export function resolveAgentCoreRuntime(options: AgentCoreRuntimeOptions): Agent
     command,
     args: ['-m', 'bolt_core.desktop_runner'],
     cwd: coreRoot,
-    env: buildChildEnvironment(env, sourceRoot, options.repoRoot, options.dataRoot, generation),
+    env: buildChildEnvironment(env, sourceRoot, options.workspace ?? options.repoRoot, options.dataRoot, generation),
     authToken: generation.bearerToken,
     startupId: generation.startupId,
     bootstrapKey: generation.bootstrapKey,
@@ -70,13 +71,15 @@ export function resolveAgentCoreRuntime(options: AgentCoreRuntimeOptions): Agent
 export class AgentCoreSupervisor {
   private child: ChildProcess | null = null;
   private runtime: AgentCoreRuntime | null = null;
-  private readonly runtimeFactory: () => AgentCoreRuntime;
+  private readonly runtimeFactory: (workspace?: string) => AgentCoreRuntime;
   private readonly health: HealthCheck;
   private readonly readiness: ReadinessCheck;
   private readonly spawn: SpawnProcess;
   private verified: { generationId: string; endpoint: string; bearerToken: string } | null = null;
+  private lifecycle: Promise<void> = Promise.resolve();
+  private generation = 0;
 
-  constructor(options: { runtime?: AgentCoreRuntime; runtimeFactory?: () => AgentCoreRuntime; health?: HealthCheck; readiness?: ReadinessCheck; spawn?: SpawnProcess }) {
+  constructor(options: { runtime?: AgentCoreRuntime; runtimeFactory?: (workspace?: string) => AgentCoreRuntime; health?: HealthCheck; readiness?: ReadinessCheck; spawn?: SpawnProcess }) {
     if (!options.runtime && !options.runtimeFactory) throw new Error('Agent Core runtime is required');
     this.runtimeFactory = options.runtimeFactory ?? (() => options.runtime as AgentCoreRuntime);
     this.health = options.health ?? defaultHealthCheck;
@@ -84,41 +87,8 @@ export class AgentCoreSupervisor {
     this.spawn = options.spawn ?? nodeSpawn;
   }
 
-  async ensureStarted(): Promise<AgentCoreStatus> {
-    const runtime = this.runtime ?? this.runtimeFactory();
-    if (runtime.validationError) {
-      this.runtime = null;
-      return { status: 'down', started: false, baseUrl: runtime.baseUrl, error: runtime.validationError };
-    }
-    try {
-      if (!this.child || this.child.killed) {
-        this.runtime = runtime;
-        this.child = this.spawn(runtime.command, runtime.args, { cwd: runtime.cwd, env: runtime.env, windowsHide: true });
-        const startedChild = this.child;
-        startedChild.once('exit', () => {
-          if (this.child === startedChild) this.revoke();
-        });
-        startedChild.once('error', () => {
-          if (this.child === startedChild) this.revoke();
-        });
-      }
-      const readiness = await this.readiness(this.child, runtime);
-      if (!await this.health(readiness.endpoint)) throw new Error('Agent Core did not become healthy');
-      this.verified = {
-        generationId: readiness.generationId,
-        endpoint: readiness.endpoint,
-        bearerToken: runtime.authToken,
-      };
-      return { status: 'ok', started: true, baseUrl: readiness.endpoint };
-    } catch (error) {
-      this.revoke();
-      return {
-        status: 'down',
-        started: true,
-        baseUrl: runtime.baseUrl,
-        error: error instanceof Error ? error.message : 'Agent Core startup failed',
-      };
-    }
+  async ensureStarted(workspace?: string): Promise<AgentCoreStatus> {
+    return this.serialize(() => this.ensureStartedNow(workspace));
   }
 
   getVerifiedGeneration(): { generationId: string; endpoint: string; bearerToken: string } | null {
@@ -126,14 +96,104 @@ export class AgentCoreSupervisor {
   }
 
   stop(): void {
-    this.revoke();
+    this.invalidateAndKill();
   }
 
-  private revoke(): void {
+  async restart(workspace: string, persist?: () => void): Promise<AgentCoreStatus> {
+    return this.serialize(async () => {
+      const previousWorkspace = this.runtime?.env.BOLT_WORKSPACE;
+      if (!await this.stopForRestart()) {
+        return { status: 'down', started: false, baseUrl: 'http://127.0.0.1:0', error: 'Agent Core did not stop' };
+      }
+      const candidate = await this.ensureStartedNow(workspace);
+      if (candidate.status !== 'ok') {
+        await this.restoreWorkspace(previousWorkspace);
+        return candidate;
+      }
+      try {
+        persist?.();
+        return candidate;
+      } catch {
+        await this.stopForRestart();
+        await this.restoreWorkspace(previousWorkspace);
+        return { status: 'down', started: false, baseUrl: candidate.baseUrl, error: 'Workspace state persistence failed' };
+      }
+    });
+  }
+
+  private async ensureStartedNow(workspace?: string): Promise<AgentCoreStatus> {
+    if (this.verified && this.child && !this.child.killed && this.runtime) {
+      return { status: 'ok', started: true, baseUrl: this.verified.endpoint };
+    }
+    if (this.child || this.runtime) this.invalidateAndKill();
+    const runtime = this.runtime ?? this.runtimeFactory(workspace);
+    if (runtime.validationError) {
+      this.runtime = null;
+      return { status: 'down', started: false, baseUrl: runtime.baseUrl, error: runtime.validationError };
+    }
+    try {
+      this.runtime = runtime;
+      const child = this.spawn(runtime.command, runtime.args, { cwd: runtime.cwd, env: runtime.env, windowsHide: true });
+      this.child = child;
+      const generation = ++this.generation;
+      this.watchChild(child, runtime, generation);
+      const readiness = await this.readiness(child, runtime);
+      if (!this.isCurrent(child, runtime, generation)) throw new Error('Agent Core generation changed');
+      if (!await this.health(readiness.endpoint)) throw new Error('Agent Core did not become healthy');
+      if (!this.isCurrent(child, runtime, generation)) throw new Error('Agent Core generation changed');
+      this.verified = { generationId: readiness.generationId, endpoint: readiness.endpoint, bearerToken: runtime.authToken };
+      return { status: 'ok', started: true, baseUrl: readiness.endpoint };
+    } catch (error) {
+      this.invalidateAndKill();
+      return { status: 'down', started: true, baseUrl: runtime.baseUrl, error: error instanceof Error ? error.message : 'Agent Core startup failed' };
+    }
+  }
+
+  private serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.lifecycle;
+    let release: () => void = () => {};
+    this.lifecycle = new Promise<void>((resolve) => { release = resolve; });
+    return previous.then(operation, operation).finally(release);
+  }
+
+  private async restoreWorkspace(workspace: string | undefined): Promise<void> {
+    if (workspace) await this.ensureStartedNow(workspace);
+  }
+
+  private async stopForRestart(): Promise<boolean> {
+    const child = this.child;
+    this.verified = null;
+    this.child = null;
+    this.runtime = null;
+    this.generation += 1;
+    if (!child || child.killed) return true;
+    const exited = new Promise<boolean>((resolve) => {
+      child.once('exit', () => resolve(true));
+      child.once('error', () => resolve(true));
+    });
+    try {
+      child.kill();
+    } catch {
+      return false;
+    }
+    return Promise.race([exited, new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000))]);
+  }
+
+  private invalidateAndKill(): void {
     this.verified = null;
     if (this.child && !this.child.killed) this.child.kill();
     this.child = null;
     this.runtime = null;
+    this.generation += 1;
+  }
+
+  private watchChild(child: ChildProcess, runtime: AgentCoreRuntime, generation: number): void {
+    child.once('exit', () => { if (this.isCurrent(child, runtime, generation)) this.invalidateAndKill(); });
+    child.once('error', () => { if (this.isCurrent(child, runtime, generation)) this.invalidateAndKill(); });
+  }
+
+  private isCurrent(child: ChildProcess, runtime: AgentCoreRuntime, generation: number): boolean {
+    return this.child === child && this.runtime === runtime && this.generation === generation;
   }
 }
 

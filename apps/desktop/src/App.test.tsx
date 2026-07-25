@@ -100,6 +100,16 @@ describe('App', () => {
     expect(screen.queryByLabelText('核心服务地址')).not.toBeInTheDocument();
   });
 
+  it('keeps the renderer on the onboarding page when Core cannot open the selected project', async () => {
+    const selectWorkspace = vi.fn().mockRejectedValue(new Error('WORKSPACE_OPEN_FAILED'));
+
+    render(<App selectWorkspace={selectWorkspace} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择项目文件夹' }));
+
+    expect(await screen.findByText('项目打开失败：本地核心服务尚未完成项目切换。')).toBeInTheDocument();
+    expect(screen.getByText('首次运行')).toBeInTheDocument();
+  });
+
   it('runs first-run productization checks before entering without persisting secrets or core internals', async () => {
     const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string, init?: RequestInit) => {
       if (input.endsWith('/model/settings') && init?.method === 'POST') {
@@ -153,6 +163,19 @@ describe('App', () => {
       expect(fetcher).toHaveBeenCalledWith('/health');
     });
     expect(await screen.findByText('本地')).toBeInTheDocument();
+  });
+
+  it('restores the project shown by the renderer from the workspace bound to the verified Core', async () => {
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
+      if (input === '/workspace/status') return json({ accessible: true, path: 'D:/Projects/Restored' });
+      return json({});
+    }));
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Stale', lastRunId: null }));
+
+    render(<App fetcher={fetcher} />);
+
+    expect(await screen.findByText('D:/Projects/Restored')).toBeInTheDocument();
+    expect(localStorage.getItem('bolt.desktop.session')).toContain('D:/Projects/Restored');
   });
 
   it('loads and refreshes the real Runtime availability without exposing Core internals', async () => {

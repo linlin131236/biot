@@ -1,19 +1,18 @@
 """Project Profile API router. Read-only project portrait."""
-from fastapi import APIRouter, Query
+from pathlib import Path
+
+from fastapi import APIRouter
 
 from bolt_core.project_profile import ProjectProfileService
 
 
-def create_project_profile_router() -> APIRouter:
+def create_project_profile_router(project_dir: str | Path | None = None) -> APIRouter:
     router = APIRouter(tags=["project-profile"])
-    service = ProjectProfileService(".")
+    service = ProjectProfileService(project_dir or ".")
 
     @router.get("/project/profile")
-    def get_profile(workspace: str | None = Query(default=None)) -> dict:
-        """Build and return project profile. Read-only, never writes."""
-        if workspace:
-            svc = ProjectProfileService(workspace)
-            return svc.build().to_dict()
+    def get_profile() -> dict:
+        """Build the locked desktop workspace's read-only project profile."""
         return service.build().to_dict()
 
     return router

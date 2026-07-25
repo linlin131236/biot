@@ -10,6 +10,7 @@ import { registerDiagnosticsIpc } from './diagnosticsIpc.js';
 import { registerUpdateIpc } from './updateIpc.js';
 import { recordMainException, recordRendererGone, recordStartupFailure } from './crashDiagnostics.js';
 import { isAllowedNavigationUrl, isTrustedDesktopSender } from './senderTrust.js';
+import { loadSelectedWorkspace, saveSelectedWorkspace } from './workspaceState.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +19,7 @@ const devServerUrl = process.env.VITE_DEV_SERVER_URL;
 let agentCore: AgentCoreSupervisor | null = null;
 let trustedWebContentsId: number | null = null;
 let diagnosticsStore: ReturnType<typeof registerDiagnosticsIpc> | null = null;
+const defaultWorkspace = path.resolve(__dirname, '../../..');
 
 function isTrustedSender(event: {
   sender: { id: number };
@@ -73,8 +75,10 @@ async function createWindow() {
 }
 
 async function startAgentCore() {
-  const runtimeFactory = () => resolveAgentCoreRuntime({
-    repoRoot: path.resolve(__dirname, '../../..'),
+  const startupWorkspace = loadSelectedWorkspace(app.getPath('userData'), defaultWorkspace);
+  const runtimeFactory = (workspace?: string) => resolveAgentCoreRuntime({
+    repoRoot: defaultWorkspace,
+    workspace: workspace ?? startupWorkspace,
     dataRoot: app.getPath('userData'),
     resourcesPath: process.resourcesPath,
     packaged: app.isPackaged,
@@ -82,11 +86,14 @@ async function startAgentCore() {
     exists: existsSync,
   });
   agentCore = new AgentCoreSupervisor({ runtimeFactory });
-  return agentCore.ensureStarted();
+  return agentCore.ensureStarted(startupWorkspace);
 }
 
 app.whenReady().then(async () => {
-  registerWorkspacePickerIpc(ipcMain, dialog);
+  registerWorkspacePickerIpc(ipcMain, dialog, async (workspace) => {
+    const status = await agentCore?.restart(workspace, () => saveSelectedWorkspace(app.getPath('userData'), workspace));
+    return status?.status === 'ok';
+  }, isTrustedSender);
   registerAgentCoreIpc(ipcMain, {
     getGeneration: () => agentCore?.getVerifiedGeneration() ?? null,
     isTrustedSender,

@@ -371,7 +371,7 @@ def create_app(
     app.include_router(create_failure_classifier_router())
     app.include_router(create_safe_retry_loop_router())
     app.include_router(create_code_map_index_router())
-    app.include_router(create_project_profile_router())
+    app.include_router(create_project_profile_router(workspace_root))
     app.include_router(create_long_task_recovery_dogfood_router())
     app.include_router(create_agent_budget_router())
     app.include_router(create_human_steering_router())
