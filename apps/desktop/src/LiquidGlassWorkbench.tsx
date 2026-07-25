@@ -120,6 +120,7 @@ export function LiquidGlassWorkbench(props: LiquidGlassWorkbenchProps) {
             coreStatus={props.coreStatus}
             runId={props.runId}
             runtimeStatuses={props.runtimeStatuses}
+            projectProfile={props.projectProfile}
             refreshRuntimeStatuses={props.refreshRuntimeStatuses}
             error={props.error}
             toolFlow={props.toolFlow}

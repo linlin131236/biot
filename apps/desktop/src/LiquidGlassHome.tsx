@@ -22,6 +22,7 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
   const runtimeState = runtimeStateLabel(hermes?.state);
   const runStatus = getRunStatus(props.hasWorkspace, coreOnline, props.runId);
   const projectName = props.hasWorkspace ? getProjectName(props.workspacePath) : '等待选择';
+  const profile = projectReadiness(props.projectProfile);
   const cockpitItems = [
     {
       label: '当前项目',
@@ -164,6 +165,17 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
         </GlassButton>
       </section>
 
+      <section className="biotCockpitPanel biotLiquidBorder" aria-label="项目就绪状态">
+        <div className="biotCockpitHeader"><span><GitBranch size={16} /> 项目就绪状态</span><strong>{profile.projectName}</strong></div>
+        <div className="biotCockpitGrid">
+          <div className="biotCockpitItem" data-tone={profile.gitState === '未识别' ? 'warning' : 'success'}><span>Git</span><strong>{profile.gitState}</strong></div>
+          <div className="biotCockpitItem" data-tone={profile.techStack === '未识别' ? 'warning' : 'default'}><span>技术栈</span><strong>{profile.techStack}</strong></div>
+          <div className="biotCockpitItem" data-tone={profile.testCommand ? 'success' : 'warning'}><span>测试命令</span><strong>{profile.testCommand ? '已识别' : '未识别'}</strong></div>
+          <div className="biotCockpitItem" data-tone={profile.buildCommand ? 'success' : 'warning'}><span>构建命令</span><strong>{profile.buildCommand ? '已识别' : '未识别'}</strong></div>
+          <div className="biotCockpitItem" data-tone={profile.rulesCount ? 'success' : 'default'}><span>项目规则</span><strong>{profile.rulesCount ? `${profile.rulesCount} 条已加载` : '未发现'}</strong></div>
+        </div>
+      </section>
+
       <section className="biotCommandStrip" aria-label="Agent 快捷操作">
         <CommandButton onClick={props.startRun} disabled={!props.hasWorkspace}>开始任务</CommandButton>
         <CommandButton onClick={props.createGoal} disabled={!props.hasWorkspace}>创建目标</CommandButton>
@@ -242,6 +254,24 @@ function getRunStatus(hasWorkspace: boolean, coreOnline: boolean, runId: string 
 function getProjectName(workspacePath: string) {
   const parts = workspacePath.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || '已选择';
+}
+
+function projectReadiness(profile: Record<string, unknown> | null | undefined) {
+  const tech = isRecord(profile?.tech_stack) ? Object.values(profile.tech_stack).filter((value): value is string => typeof value === 'string') : [];
+  const commands = isRecord(profile?.key_commands) ? profile.key_commands : {};
+  const rules = Array.isArray(profile?.hard_rules) ? profile.hard_rules : [];
+  return {
+    projectName: typeof profile?.project_name === 'string' ? profile.project_name : '项目扫描中',
+    gitState: typeof profile?.origin_state === 'string' && profile.origin_state ? '已识别' : '未识别',
+    techStack: tech.length ? tech.join(' · ') : '未识别',
+    testCommand: typeof commands.test === 'string',
+    buildCommand: typeof commands.build === 'string',
+    rulesCount: rules.length,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function CommandButton({

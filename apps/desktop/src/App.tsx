@@ -13,7 +13,7 @@ import { decidePermission, evaluateWorkflowReview, executeWorkflowStep, loadMode
 import { PanelsSection } from './PanelsSection';
 import { LiquidGlassWorkbench } from './LiquidGlassWorkbench';
 import type { ThemeMode } from './LiquidGlassTypes';
-import { fetchUnfinishedGoals } from './harnessClientAutonomy';
+import { fetchProjectProfile, fetchUnfinishedGoals } from './harnessClientAutonomy';
 import { createPanelsApi } from './panelsApi';
 import './styles.css';
 
@@ -49,6 +49,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
   const [timeline, setTimeline] = useState<unknown[]>([]);
   const [unfinishedGoals, setUnfinishedGoals] = useState<Goal[]>([]);
   const [runtimeStatuses, setRuntimeStatuses] = useState<RuntimeStatus[]>([]);
+  const [projectProfile, setProjectProfile] = useState<Record<string, unknown> | null>(null);
   const [filePath, setFilePath] = useState('');
   const [oldText, setOldText] = useState('');
   const [newText, setNewText] = useState('');
@@ -74,6 +75,14 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
     }).catch(() => {});
     return () => { active = false; };
   }, [fetcher, session, session.completed, session.workspacePath]);
+
+  useEffect(() => {
+    if (!session.completed) { setProjectProfile(null); return; }
+    let active = true;
+    setProjectProfile(null);
+    fetchProjectProfile(fetcher).then((profile) => { if (active) setProjectProfile(profile); }).catch(() => { if (active) setProjectProfile(null); });
+    return () => { active = false; };
+  }, [fetcher, session.completed, session.workspacePath]);
 
   useEffect(() => {
     if (!session.completed) return;
@@ -215,6 +224,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
         onSaveTheme={handleSaveTheme}
         settings={settings}
         runtimeStatuses={runtimeStatuses}
+        projectProfile={projectProfile}
         refreshRuntimeStatuses={refreshRuntimeStatuses}
         fetcher={fetcher}
         error={error ? <div className="error"><AlertTriangle size={16} />{error}</div> : null}

@@ -178,6 +178,55 @@ describe('App', () => {
     expect(localStorage.getItem('bolt.desktop.session')).toContain('D:/Projects/Restored');
   });
 
+  it('shows only derived project-readiness signals from the Core-bound project profile', async () => {
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
+      if (input === '/project/profile') return json({
+        project_name: 'Widget',
+        origin_state: '## main...origin/main',
+        tech_stack: { language: 'TypeScript + Python', desktop: 'Electron' },
+        key_commands: { test: 'pnpm test --token=profile-canary', build: 'pnpm build --secret=profile-canary' },
+        hard_rules: ['rule A', 'rule B'],
+      });
+      return json({});
+    }));
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'D:/Projects/Widget', lastRunId: null }));
+
+    render(<App fetcher={fetcher} />);
+
+    const readiness = await screen.findByRole('region', { name: '项目就绪状态' });
+    expect(readiness).toHaveTextContent('Widget');
+    expect(readiness).toHaveTextContent('TypeScript + Python · Electron');
+    expect(readiness).toHaveTextContent('Git已识别');
+    expect(readiness).toHaveTextContent('测试命令已识别');
+    expect(readiness).toHaveTextContent('构建命令已识别');
+    expect(readiness).toHaveTextContent('2 条已加载');
+    expect(fetcher).toHaveBeenCalledWith('/project/profile');
+    expect(document.body.textContent).not.toContain('profile-canary');
+    expect(document.body.textContent).not.toContain('127.0.0.1');
+    expect(document.body.textContent).not.toContain('BOLT_RUNTIME_TOKEN');
+  });
+
+  it('does not let a slow profile response from the previous workspace replace the active project', async () => {
+    const profileResponses: Array<(response: Response) => void> = [];
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
+      if (input === '/workspace/status') return json({ accessible: true, path: 'D:/Projects/B' });
+      if (input === '/project/profile') return new Promise<Response>((resolve) => profileResponses.push(resolve));
+      return json({});
+    }));
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'D:/Projects/A', lastRunId: null }));
+
+    render(<App fetcher={fetcher} />);
+    await vi.waitFor(() => expect(profileResponses).toHaveLength(2));
+    profileResponses[1](json({ project_name: 'Project B', origin_state: '## main', tech_stack: {}, key_commands: {}, hard_rules: [] }));
+
+    const readiness = await screen.findByRole('region', { name: '项目就绪状态' });
+    expect(readiness).toHaveTextContent('Project B');
+    profileResponses[0](json({ project_name: 'Project A', origin_state: '## stale', tech_stack: {}, key_commands: {}, hard_rules: [] }));
+
+    await vi.waitFor(() => expect(readiness).toHaveTextContent('Project B'));
+    expect(readiness).not.toHaveTextContent('Project A');
+  });
+
   it('loads and refreshes the real Runtime availability without exposing Core internals', async () => {
     const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
       if (input === '/runtime') return json({ runtimes: [{ runtime_id: 'hermes', protocol_type: 'acp', protocol_version: 'v1', capabilities: {}, state: 'release_unavailable', start_available: false, blocked_reason: 'release_unavailable', active_session_count: 0 }] });

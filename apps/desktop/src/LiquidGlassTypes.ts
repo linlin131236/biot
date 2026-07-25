@@ -34,6 +34,7 @@ export interface LiquidGlassWorkbenchProps {
   onSaveTheme: (next: ThemeMode) => void;
   settings: DesktopSettingsStatus | null;
   runtimeStatuses: RuntimeStatus[];
+  projectProfile: Record<string, unknown> | null;
   refreshRuntimeStatuses: () => void;
   fetcher: Fetcher;
 }
@@ -62,6 +63,7 @@ export interface LiquidGlassHomeProps {
   coreStatus: string;
   runId: string | null;
   runtimeStatuses?: RuntimeStatus[];
+  projectProfile?: Record<string, unknown> | null;
   refreshRuntimeStatuses?: () => void;
   error?: ReactNode;
   toolFlow?: ReactNode;
