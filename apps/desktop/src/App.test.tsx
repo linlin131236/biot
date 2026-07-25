@@ -86,6 +86,41 @@ describe('App', () => {
     expect(localStorage.getItem('bolt.desktop.session')).not.toContain('coreUrl');
   });
 
+
+  it('runs first-run productization checks before entering without persisting secrets or core internals', async () => {
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string, init?: RequestInit) => {
+      if (input.endsWith('/model/settings') && init?.method === 'POST') {
+        return json({ provider: 'openai-compatible', base_url: 'https://models.example/v1', model: 'bito-agent', temperature: 0.2, has_api_key: true });
+      }
+      if (input.endsWith('/model/settings')) {
+        return json({ provider: 'openai-compatible', base_url: 'https://models.example/v1', model: 'bito-agent', temperature: 0.2, has_api_key: true });
+      }
+      if (input.endsWith('/desktop/settings/workspace-history')) return json({ recent_workspaces: ['D:/work/app'] });
+      return json({});
+    }));
+
+    render(<App fetcher={fetcher} />);
+
+    fireEvent.change(screen.getByLabelText('工作区路径'), { target: { value: 'D:/work/app' } });
+    fireEvent.change(screen.getByLabelText('首次启动 Provider'), { target: { value: 'openai-compatible' } });
+    fireEvent.change(screen.getByLabelText('首次启动 Base URL'), { target: { value: 'https://models.example/v1' } });
+    fireEvent.change(screen.getByLabelText('首次启动模型'), { target: { value: 'bito-agent' } });
+    fireEvent.change(screen.getByLabelText('首次启动 API 密钥'), { target: { value: 'sk-first-run-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: '检查连接与运行时' }));
+
+    expect(await screen.findByText('模型配置已保存')).toBeInTheDocument();
+    expect(await screen.findByText('Agent Core 正常')).toBeInTheDocument();
+    expect(await screen.findByText('Hermes：等待受信任构建')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('127.0.0.1');
+    expect(document.body.textContent).not.toContain('BOLT_RUNTIME_TOKEN');
+
+    fireEvent.click(screen.getByRole('button', { name: '进入工作台' }));
+
+    expect(localStorage.getItem('bolt.desktop.session')).toContain('D:/work/app');
+    expect(localStorage.getItem('bolt.desktop.session')).not.toContain('sk-first-run-secret');
+    expect(fetcher).toHaveBeenCalledWith('/desktop/settings/workspace-history', expect.objectContaining({ body: JSON.stringify({ path: 'D:/work/app' }) }));
+  });
+
   it('restores the last run from local storage', () => {
     localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt', lastRunId: 'run_7' }));
 

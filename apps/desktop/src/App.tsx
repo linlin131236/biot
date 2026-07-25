@@ -93,7 +93,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
     } catch { /* non-blocking */ }
   }
 
-  function completeFirstRun(next: DesktopSession) { saveSession(next); dispatch({ type: 'workspace.selected', path: next.workspacePath }); }
+  function completeFirstRun(next: DesktopSession) { saveSession(next); dispatch({ type: 'workspace.selected', path: next.workspacePath }); if (next.workspacePath) void addWorkspaceToHistory(next.workspacePath, fetcher).catch(() => {}); }
 
   async function guarded(action: () => Promise<void>, fallback: string) {
     try { setError(null); await action(); } catch (err) { setError(err instanceof Error && err.message.startsWith('Agent Core request failed') ? err.message : fallback); }
@@ -173,7 +173,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
 
   const hasWorkspace = !!(state.workspacePath || session.workspacePath);
 
-  if (!session.completed) return <FirstRunWizard session={session} onComplete={completeFirstRun} />;
+  if (!session.completed) return <FirstRunWizard session={session} onComplete={completeFirstRun} fetcher={fetcher} />;
 
   return (
       <LiquidGlassWorkbench
@@ -226,9 +226,55 @@ function createInitialState(session: DesktopSession, memory: MemorySnapshot | un
   return state;
 }
 
-function FirstRunWizard({ session, onComplete }: { session: DesktopSession; onComplete: (s: DesktopSession) => void }) {
+function FirstRunWizard({ session, onComplete, fetcher }: { session: DesktopSession; onComplete: (s: DesktopSession) => void; fetcher: Fetcher }) {
   const [workspacePath, setWorkspacePath] = useState(session.workspacePath || '');
-  return (<main className="wizard"><section className="wizardPanel"><div className="brand"><ShieldCheck size={24} /><h1>首次运行</h1></div><label>工作区路径<input aria-label="工作区路径" value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)} /></label><p>本地 Agent Core 由 Bolt 桌面端自动管理。API 密钥不会写入浏览器存储；模型配置继续由 Agent Core 管理。</p><button type="button" onClick={() => onComplete({ completed: true, workspacePath, lastRunId: session.lastRunId })}><FolderOpen size={16} />进入工作台</button></section></main>);
+  const [model, setModel] = useState<ModelSettings>({ provider: 'openai-compatible', base_url: '', model: '', temperature: 0.2 });
+  const [apiKey, setApiKey] = useState('');
+  const [checks, setChecks] = useState<string[]>([]);
+  const [checkError, setCheckError] = useState<string | null>(null);
+
+  async function runFirstRunChecks() {
+    try {
+      setCheckError(null);
+      const nextChecks: string[] = [];
+      const saved = await storeModelSettings({ ...model, api_key: apiKey || undefined }, fetcher);
+      if (saved.provider && saved.model) nextChecks.push('模型配置已保存');
+      const health = await fetchCoreHealth(fetcher);
+      if (health === 'ok') nextChecks.push('Agent Core 正常');
+      const runtimes = await fetchRuntimeStatuses(fetcher);
+      const hermes = runtimes.find((runtime) => runtime.runtime_id === 'hermes');
+      if (hermes) nextChecks.push(`Hermes：${runtimeStateLabel(hermes.state)}`);
+      setApiKey('');
+      setChecks(nextChecks);
+    } catch (err) {
+      setCheckError(err instanceof Error ? '首启检查失败：请核对模型配置、凭据和本地核心服务。' : '首启检查失败');
+    }
+  }
+
+  return (
+    <main className="wizard">
+      <section className="wizardPanel">
+        <div className="brand"><ShieldCheck size={24} /><h1>首次运行</h1></div>
+        <label>工作区路径<input aria-label="工作区路径" value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)} /></label>
+        <label>Provider<input aria-label="首次启动 Provider" value={model.provider} onChange={(e) => setModel({ ...model, provider: e.target.value })} /></label>
+        <label>Base URL<input aria-label="首次启动 Base URL" value={model.base_url} onChange={(e) => setModel({ ...model, base_url: e.target.value })} /></label>
+        <label>模型<input aria-label="首次启动模型" value={model.model} onChange={(e) => setModel({ ...model, model: e.target.value })} /></label>
+        <label>API 密钥<input aria-label="首次启动 API 密钥" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
+        <p>本地 Agent Core 由 Bolt 桌面端自动管理。API 密钥只交给 Agent Core 凭据入口，首启页不展示内部端口、Token 或 Python 细节。</p>
+        <div className="actions"><button type="button" onClick={runFirstRunChecks}>检查连接与运行时</button><button type="button" onClick={() => onComplete({ completed: true, workspacePath, lastRunId: session.lastRunId })}><FolderOpen size={16} />进入工作台</button></div>
+        {checks.length ? <ul aria-label="首启检查结果">{checks.map((item) => <li key={item}><CheckCircle2 size={14} />{item}</li>)}</ul> : null}
+        {checkError ? <p role="alert">{checkError}</p> : null}
+      </section>
+    </main>
+  );
+}
+
+function runtimeStateLabel(state: string): string {
+  if (state === 'release_unavailable') return '等待受信任构建';
+  if (state === 'running') return '运行中';
+  if (state === 'ready') return '就绪';
+  if (state === 'failed') return '启动失败';
+  return '已识别';
 }
 
 function ModelPanel({ model, setModel, apiKey, setApiKey, saveModel, status }: { model: ModelSettings; setModel: (m: ModelSettings) => void; apiKey: string; setApiKey: (v: string) => void; saveModel: () => void; status: BoltState['modelSettingsStatus'] }) {
