@@ -173,7 +173,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
 
   const hasWorkspace = !!(state.workspacePath || session.workspacePath);
 
-  if (!session.completed) return <FirstRunWizard session={session} onComplete={completeFirstRun} fetcher={fetcher} />;
+  if (!session.completed) return <FirstRunWizard session={session} onComplete={completeFirstRun} fetcher={fetcher} selectWorkspace={selectWorkspace} />;
 
   return (
       <LiquidGlassWorkbench
@@ -226,12 +226,17 @@ function createInitialState(session: DesktopSession, memory: MemorySnapshot | un
   return state;
 }
 
-function FirstRunWizard({ session, onComplete, fetcher }: { session: DesktopSession; onComplete: (s: DesktopSession) => void; fetcher: Fetcher }) {
+function FirstRunWizard({ session, onComplete, fetcher, selectWorkspace }: { session: DesktopSession; onComplete: (s: DesktopSession) => void; fetcher: Fetcher; selectWorkspace: () => Promise<string | null> }) {
   const [workspacePath, setWorkspacePath] = useState(session.workspacePath || '');
   const [model, setModel] = useState<ModelSettings>({ provider: 'openai-compatible', base_url: '', model: '', temperature: 0.2 });
   const [apiKey, setApiKey] = useState('');
   const [checks, setChecks] = useState<string[]>([]);
   const [checkError, setCheckError] = useState<string | null>(null);
+
+  async function pickWorkspace() {
+    const path = await selectWorkspace();
+    if (path) setWorkspacePath(path);
+  }
 
   async function runFirstRunChecks() {
     try {
@@ -256,6 +261,7 @@ function FirstRunWizard({ session, onComplete, fetcher }: { session: DesktopSess
       <section className="wizardPanel">
         <div className="brand"><ShieldCheck size={24} /><h1>首次运行</h1></div>
         <label>工作区路径<input aria-label="工作区路径" value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)} /></label>
+        <button type="button" onClick={pickWorkspace}>选择项目文件夹</button>
         <label>Provider<input aria-label="首次启动 Provider" value={model.provider} onChange={(e) => setModel({ ...model, provider: e.target.value })} /></label>
         <label>Base URL<input aria-label="首次启动 Base URL" value={model.base_url} onChange={(e) => setModel({ ...model, base_url: e.target.value })} /></label>
         <label>模型<input aria-label="首次启动模型" value={model.model} onChange={(e) => setModel({ ...model, model: e.target.value })} /></label>

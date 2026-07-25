@@ -87,6 +87,19 @@ describe('App', () => {
   });
 
 
+
+  it('uses the native project picker during first-run instead of exposing internal configuration', async () => {
+    const selectWorkspace = vi.fn().mockResolvedValue('D:/picked/project');
+
+    render(<App selectWorkspace={selectWorkspace} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '选择项目文件夹' }));
+
+    await vi.waitFor(() => expect(selectWorkspace).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(screen.getByLabelText('工作区路径')).toHaveValue('D:/picked/project'));
+    expect(screen.queryByLabelText('核心服务地址')).not.toBeInTheDocument();
+  });
+
   it('runs first-run productization checks before entering without persisting secrets or core internals', async () => {
     const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string, init?: RequestInit) => {
       if (input.endsWith('/model/settings') && init?.method === 'POST') {
