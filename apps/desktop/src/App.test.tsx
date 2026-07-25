@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { App } from './App';
 
@@ -273,8 +273,37 @@ describe('App', () => {
     expect(screen.getByText('code_change')).toBeInTheDocument();
     expect(screen.getByText(/src\/App\.tsx/)).toBeInTheDocument();
     expect(screen.getByText(/\+new/)).toBeInTheDocument();
+    expect(screen.getByLabelText('待批准变更')).not.toBeNull();
+    expect(screen.getByLabelText('待批准变更').closest('details')).toBeNull();
   });
 
+  it('redacts sensitive command and diff payloads before rendering a main approval item', () => {
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt' }));
+
+    render(<App initialPendingPermissions={[{
+      id: 'perm_secret', run_id: 'run_secret', request_id: 'tool_secret', tool: 'file.write', operation: 'write', payload: {
+        command: 'credential=permission-canary',
+        change_set: { path: 'README.md', diff: '+ headers: {"note":"}","X-Test":"permission-canary"}\n+ Authorization: Bearer permission-canary\n+ client_secret=permission-canary' },
+      }, action: 'confirm_with_diff', reason: 'workspace write', status: 'pending_permission'
+    }]} />);
+
+    const approval = screen.getByLabelText('待批准变更');
+    expect(within(approval).queryByText(/permission-canary/)).toBeNull();
+    expect(within(approval).getAllByText(/已脱敏/).length).toBeGreaterThan(0);
+  });
+
+  it('marks a truncated approval preview after redacting its full payload', () => {
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt' }));
+    render(<App initialPendingPermissions={[{
+      id: 'perm_long', run_id: 'run_long', request_id: 'tool_long', tool: 'file.write', operation: 'write', payload: {
+        command: `${'safe '.repeat(1000)}api_key=permission-canary`,
+      }, action: 'confirm_with_diff', reason: 'workspace write', status: 'pending_permission'
+    }]} />);
+
+    const approval = screen.getByLabelText('待批准变更');
+    expect(approval.textContent).toContain('[内容已截断]');
+    expect(within(approval).queryByText(/permission-canary/)).toBeNull();
+  });
   it('starts a user-requested bounded agent loop from the workbench without auto-approving writes', async () => {
     const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
       if (input.endsWith('/harness/runs')) return Promise.resolve(json({ id: 'run_9', goal: 'fix bug', workspace: 'C:/Projects/Bolt' }));

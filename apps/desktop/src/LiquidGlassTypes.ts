@@ -29,6 +29,7 @@ export interface LiquidGlassWorkbenchProps {
   toolFlow?: ReactNode;
   modelPanel?: ReactNode;
   legacyPanels: ReactNode;
+  approvalPanel?: ReactNode;
   theme: ThemeMode;
   setTheme: (value: ThemeMode) => void;
   onSaveTheme: (next: ThemeMode) => void;
@@ -71,4 +72,5 @@ export interface LiquidGlassHomeProps {
   toolFlow?: ReactNode;
   modelPanel?: ReactNode;
   legacyPanels: ReactNode;
+  approvalPanel?: ReactNode;
 }

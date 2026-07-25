@@ -271,7 +271,8 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
         error={error ? <div className="error"><AlertTriangle size={16} />{error}</div> : null}
         toolFlow={<ToolFlowPanel hasWorkspace={hasWorkspace} filePath={filePath} setFilePath={setFilePath} oldText={oldText} setOldText={setOldText} newText={newText} setNewText={setNewText} readFile={readFile} submitPatch={submitPatch} />}
         modelPanel={<ModelPanel model={model} setModel={setModel} apiKey={apiKey} setApiKey={setApiKey} saveModel={saveModel} status={state.modelSettingsStatus} />}
-        legacyPanels={<><PanelsSection runId={runId} goalInfo={goalInfo} unfinishedGoals={unfinishedGoals} workspace={hasWorkspace ? (state.workspacePath || session.workspacePath) : ''} fetcher={fetcher} onGoalChange={handleGoalConsoleChange} api={panelsApi} /><TaskLog state={state} /><TracePanel state={state} /><DogfoodPanel goalInfo={goalInfo} reviewResult={reviewResult} timeline={timeline} /><PermissionsPanel permissions={state.pendingPermissions} onDecision={onPermission} busy={isStartingRun} /><MemoryPanel snapshot={state.memorySnapshot} /></>}
+        approvalPanel={<PermissionsPanel permissions={state.pendingPermissions} onDecision={onPermission} busy={isStartingRun} />}
+        legacyPanels={<><PanelsSection runId={runId} goalInfo={goalInfo} unfinishedGoals={unfinishedGoals} workspace={hasWorkspace ? (state.workspacePath || session.workspacePath) : ''} fetcher={fetcher} onGoalChange={handleGoalConsoleChange} api={panelsApi} /><TaskLog state={state} /><TracePanel state={state} /><DogfoodPanel goalInfo={goalInfo} reviewResult={reviewResult} timeline={timeline} /><MemoryPanel snapshot={state.memorySnapshot} /></>}
       />
   );
 
@@ -377,8 +378,15 @@ function PermissionsPanel({ permissions, onDecision, busy }: { permissions: Pend
 
 function PermissionItem({ permission, onDecision, busy }: { permission: PendingPermission; onDecision: (id: string, approved: boolean, continueRun?: boolean, permissionRunId?: string) => void; busy: boolean }) {
   const change = permission.payload.change_set as { path?: string; diff?: string } | undefined;
-  const command = typeof permission.payload.command === 'string' ? permission.payload.command : '';
-  return <div className="stack"><strong>{permission.tool}</strong><span>{permission.operation}</span><span>{permission.reason}</span>{command ? <code>{command}</code> : null}{change ? <pre>{`${change.path}\n${change.diff}`}</pre> : null}<div className="actions"><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, true, true, permission.run_id)}>批准并继续任务</button><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, true, false, permission.run_id)}>仅批准</button><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, false, false, permission.run_id)}>拒绝</button></div></div>;
+  const command = typeof permission.payload.command === 'string' ? redactApprovalPreview(permission.payload.command) : '';
+  const diff = typeof change?.diff === 'string' ? redactApprovalPreview(change.diff) : '';
+  return <div className="stack"><strong>{permission.tool}</strong><span>{permission.operation}</span><span>{permission.reason}</span>{command ? <code>{command}</code> : null}{change ? <pre>{`${change.path}\n${diff}`}</pre> : null}<div className="actions"><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, true, true, permission.run_id)}>批准并继续任务</button><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, true, false, permission.run_id)}>仅批准</button><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, false, false, permission.run_id)}>拒绝</button></div></div>;
+}
+
+function redactApprovalPreview(value: string): string {
+  if (/\bheaders?\b\s*[:=]/i.test(value)) return '[已脱敏：请求头]';
+  const redacted = value.replace(/\bBearer\s+\S+/gi, 'Bearer [已脱敏]').replace(/(["']?(?:api[_-]?key|authorization|password|private[_-]?key|client[_-]?secret|access[_-]?token|credential|secret|token|cookie)["']?\s*[:=]\s*["']?)([^,\s"'}`\r\n]+)/gi, '$1[已脱敏]').replace(/\bsk-[A-Za-z0-9_-]{15,}\b/g, 'sk-[已脱敏]');
+  return redacted.length > 4000 ? `${redacted.slice(0, 4000)}\n[内容已截断]` : redacted;
 }
 
 function MemoryPanel({ snapshot }: { snapshot: MemorySnapshot | null }) {

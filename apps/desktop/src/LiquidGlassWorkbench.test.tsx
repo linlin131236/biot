@@ -59,6 +59,12 @@ describe('LiquidGlassWorkbench', () => {
     expect(baseProps.runStep).toHaveBeenCalled();
   });
 
+  it('shows pending diff approval in the main task surface', () => {
+    render(<LiquidGlassWorkbench {...baseProps} approvalPanel={<div>待审核补丁：README.md</div>} />);
+
+    const approval = screen.getByLabelText('待批准变更');
+    expect(within(approval).getByText('待审核补丁：README.md')).toBeInTheDocument();
+  });
   it('renders an honest unavailable Hermes Runtime state and supports refresh', () => {
     render(<LiquidGlassWorkbench {...baseProps} />);
 

@@ -189,6 +189,8 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
         <CommandButton onClick={props.runReview}>审查</CommandButton>
       </section>
 
+      {props.approvalPanel ? <section className="biotCockpitPanel biotLiquidBorder" aria-label="待批准变更">{props.approvalPanel}</section> : null}
+
       <section className="biotTaskCards" aria-label="推荐任务">
         {recommendedTasks.map((task) => (
           <article className="biotTaskCard biotLiquidBorder" key={task.title}>
