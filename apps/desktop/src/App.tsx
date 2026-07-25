@@ -126,6 +126,16 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
     await guarded(async () => setRuntimeStatuses(await fetchRuntimeStatuses(fetcher)), '无法读取运行时状态。');
   }
 
+  async function runBoundedAgentLoop(nextRunId: string) {
+    const { loop, refresh, refreshFailed } = await executeWorkflowRun(nextRunId, 10, fetcher);
+    if (loop.last_step) {
+      dispatch({ type: 'agent.step.recorded', result: loop.last_step });
+      if (loop.last_step.tool_result) dispatch({ type: 'tool.result.recorded', result: loop.last_step.tool_result });
+    }
+    applyRefresh(refresh);
+    if (refreshFailed) setError('任务已执行，状态刷新暂不可用。');
+  }
+
   async function startRun() {
     if (runStartInFlight.current) return;
     runStartInFlight.current = true;
@@ -135,13 +145,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
         const run = await startWorkflowRun(goal || '继续任务', session.workspacePath, fetcher);
         dispatch({ type: 'harness.run.created', runId: run.id });
         saveSession({ ...session, lastRunId: run.id });
-        const { loop, refresh, refreshFailed } = await executeWorkflowRun(run.id, 10, fetcher);
-        if (loop.last_step) {
-          dispatch({ type: 'agent.step.recorded', result: loop.last_step });
-          if (loop.last_step.tool_result) dispatch({ type: 'tool.result.recorded', result: loop.last_step.tool_result });
-        }
-        applyRefresh(refresh);
-        if (refreshFailed) setError('任务已执行，状态刷新暂不可用。');
+        await runBoundedAgentLoop(run.id);
       }, '无法启动任务执行。');
     } finally {
       runStartInFlight.current = false;
@@ -162,8 +166,23 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
   async function refreshMemory() { await guarded(async () => dispatch({ type: 'memory.snapshot.loaded', snapshot: await fetchMemorySnapshot(fetcher) }), '无法连接本地 Agent Core。请确认 Bolt 桌面端已启动核心服务。'); }
   async function refreshPermissions() { await guarded(async () => dispatch({ type: 'permissions.pending.loaded', permissions: await fetchPendingPermissions(fetcher) }), '无法加载权限请求。'); }
 
-  async function onPermission(requestId: string, approved: boolean) {
-    await guarded(async () => { const result = await decidePermission(requestId, approved, fetcher); dispatch({ type: 'tool.result.recorded', result }); if (runId) applyRefresh(await refreshWorkflow(runId, fetcher)); }, '无法处理权限请求。');
+  async function onPermission(requestId: string, approved: boolean, continueRun = false, permissionRunId?: string) {
+    const targetRunId = permissionRunId || runId;
+    if (continueRun && (!targetRunId || runStartInFlight.current)) return;
+    if (continueRun) { runStartInFlight.current = true; setIsStartingRun(true); }
+    try {
+      await guarded(async () => {
+        const result = await decidePermission(requestId, approved, fetcher);
+        dispatch({ type: 'tool.result.recorded', result });
+        if (approved && continueRun && targetRunId) {
+          dispatch({ type: 'harness.run.created', runId: targetRunId });
+          saveSession({ ...session, lastRunId: targetRunId });
+          await runBoundedAgentLoop(targetRunId);
+        } else if (runId) applyRefresh(await refreshWorkflow(runId, fetcher));
+      }, '无法处理权限请求。');
+    } finally {
+      if (continueRun) { runStartInFlight.current = false; setIsStartingRun(false); }
+    }
   }
 
   async function saveModel() { await guarded(async () => { const status = await storeModelSettings({ ...model, api_key: apiKey || undefined }, fetcher); dispatch({ type: 'model.settings.loaded', status }); setApiKey(''); }, '无法保存模型设置。'); }
@@ -252,7 +271,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
         error={error ? <div className="error"><AlertTriangle size={16} />{error}</div> : null}
         toolFlow={<ToolFlowPanel hasWorkspace={hasWorkspace} filePath={filePath} setFilePath={setFilePath} oldText={oldText} setOldText={setOldText} newText={newText} setNewText={setNewText} readFile={readFile} submitPatch={submitPatch} />}
         modelPanel={<ModelPanel model={model} setModel={setModel} apiKey={apiKey} setApiKey={setApiKey} saveModel={saveModel} status={state.modelSettingsStatus} />}
-        legacyPanels={<><PanelsSection runId={runId} goalInfo={goalInfo} unfinishedGoals={unfinishedGoals} workspace={hasWorkspace ? (state.workspacePath || session.workspacePath) : ''} fetcher={fetcher} onGoalChange={handleGoalConsoleChange} api={panelsApi} /><TaskLog state={state} /><TracePanel state={state} /><DogfoodPanel goalInfo={goalInfo} reviewResult={reviewResult} timeline={timeline} /><PermissionsPanel permissions={state.pendingPermissions} onDecision={onPermission} /><MemoryPanel snapshot={state.memorySnapshot} /></>}
+        legacyPanels={<><PanelsSection runId={runId} goalInfo={goalInfo} unfinishedGoals={unfinishedGoals} workspace={hasWorkspace ? (state.workspacePath || session.workspacePath) : ''} fetcher={fetcher} onGoalChange={handleGoalConsoleChange} api={panelsApi} /><TaskLog state={state} /><TracePanel state={state} /><DogfoodPanel goalInfo={goalInfo} reviewResult={reviewResult} timeline={timeline} /><PermissionsPanel permissions={state.pendingPermissions} onDecision={onPermission} busy={isStartingRun} /><MemoryPanel snapshot={state.memorySnapshot} /></>}
       />
   );
 
@@ -352,14 +371,14 @@ function DogfoodPanel({ goalInfo, reviewResult, timeline }: { goalInfo: Goal | n
   return <aside className="panel"><h2>自测工作流</h2>{goalInfo ? <div className="stack"><strong>目标</strong><span>{String(goalInfo.id)}</span><span>{String(goalInfo.status)}</span></div> : <p>暂无目标</p>}{reviewResult ? <div className="stack"><strong>审查</strong><span>{reviewResult.passed ? <CheckCircle2 size={14} /> : '审查失败'}</span>{reviewResult.failures.length ? <span>{reviewResult.failures.join(', ')}</span> : null}</div> : null}{timeline.length ? <div className="stack"><strong>时间线</strong><span>{timeline.length} 事件</span></div> : null}</aside>;
 }
 
-function PermissionsPanel({ permissions, onDecision }: { permissions: PendingPermission[]; onDecision: (id: string, approved: boolean) => void }) {
-  return <aside className="panel"><h2>待批准权限</h2>{permissions.length ? permissions.map((p) => <PermissionItem key={p.request_id} permission={p} onDecision={onDecision} />) : <p>暂无待批准权限</p>}</aside>;
+function PermissionsPanel({ permissions, onDecision, busy }: { permissions: PendingPermission[]; onDecision: (id: string, approved: boolean, continueRun?: boolean, permissionRunId?: string) => void; busy: boolean }) {
+  return <aside className="panel"><h2>待批准权限</h2>{permissions.length ? permissions.map((p) => <PermissionItem key={p.request_id} permission={p} onDecision={onDecision} busy={busy} />) : <p>暂无待批准权限</p>}</aside>;
 }
 
-function PermissionItem({ permission, onDecision }: { permission: PendingPermission; onDecision: (id: string, approved: boolean) => void }) {
+function PermissionItem({ permission, onDecision, busy }: { permission: PendingPermission; onDecision: (id: string, approved: boolean, continueRun?: boolean, permissionRunId?: string) => void; busy: boolean }) {
   const change = permission.payload.change_set as { path?: string; diff?: string } | undefined;
   const command = typeof permission.payload.command === 'string' ? permission.payload.command : '';
-  return <div className="stack"><strong>{permission.tool}</strong><span>{permission.operation}</span><span>{permission.reason}</span>{command ? <code>{command}</code> : null}{change ? <pre>{`${change.path}\n${change.diff}`}</pre> : null}<div className="actions"><button type="button" onClick={() => onDecision(permission.request_id, true)}>批准</button><button type="button" onClick={() => onDecision(permission.request_id, false)}>拒绝</button></div></div>;
+  return <div className="stack"><strong>{permission.tool}</strong><span>{permission.operation}</span><span>{permission.reason}</span>{command ? <code>{command}</code> : null}{change ? <pre>{`${change.path}\n${change.diff}`}</pre> : null}<div className="actions"><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, true, true, permission.run_id)}>批准并继续任务</button><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, true, false, permission.run_id)}>仅批准</button><button type="button" disabled={busy} onClick={() => onDecision(permission.request_id, false, false, permission.run_id)}>拒绝</button></div></div>;
 }
 
 function MemoryPanel({ snapshot }: { snapshot: MemorySnapshot | null }) {

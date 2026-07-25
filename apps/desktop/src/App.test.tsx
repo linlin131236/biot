@@ -317,7 +317,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '开始任务' }));
 
     expect(await screen.findByText('等待人工批准')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: '批准' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '批准并继续任务' })).toBeInTheDocument();
     expect(screen.getByText('任务已执行，状态刷新暂不可用。')).toBeInTheDocument();
     expect(localStorage.getItem('bolt.desktop.session')).toContain('run_refresh');
   });
@@ -347,6 +347,45 @@ describe('App', () => {
     expect(fetcher.mock.calls.filter(([path]) => path === '/harness/runs/run_once/agent-loops')).toHaveLength(1);
   });
 
+  it('continues the same bounded agent run only after the user explicitly approves and continues', async () => {
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
+      if (input.endsWith('/approve')) return json({ request_id: 'tool_continue', status: 'executed', reason: 'approved', output: 'applied' });
+      if (input.endsWith('/agent-loops')) return json({ status: 'completed', steps: 1, last_step: { status: 'completed', model_output: 'done', tool_result: null } });
+      if (input.endsWith('/trace')) return json([]);
+      return json({ records: [], p0_context: { unresolved_failures: [], hard_constraints: [] } });
+    }));
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt', lastRunId: 'run_current' }));
+
+    render(<App fetcher={fetcher} initialPendingPermissions={[{
+      id: 'perm_continue', run_id: 'run_pending', request_id: 'tool_continue', tool: 'file.write', operation: 'write', payload: { change_set: { path: 'README.md', diff: '+line' } }, action: 'confirm_with_diff', reason: 'workspace write', status: 'pending_permission'
+    }]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '批准并继续任务' }));
+
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledWith('/permissions/tool_continue/approve', expect.objectContaining({ method: 'POST' })));
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledWith('/harness/runs/run_pending/agent-loops', expect.objectContaining({ body: JSON.stringify({ max_steps: 10 }) })));
+  });
+  it('disables permission decisions while an explicit continuation is running', async () => {
+    let resolveLoop: ((response: Response) => void) | undefined;
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
+      if (input.endsWith('/approve')) return json({ request_id: 'tool_busy', status: 'executed', reason: 'approved', output: 'applied' });
+      if (input.endsWith('/agent-loops')) return new Promise<Response>((resolve) => { resolveLoop = resolve; });
+      return json({ records: [], p0_context: { unresolved_failures: [], hard_constraints: [] } });
+    }));
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt', lastRunId: 'run_busy' }));
+
+    render(<App fetcher={fetcher} initialPendingPermissions={[{
+      id: 'perm_busy', run_id: 'run_busy', request_id: 'tool_busy', tool: 'file.write', operation: 'write', payload: { change_set: { path: 'README.md', diff: '+line' } }, action: 'confirm_with_diff', reason: 'workspace write', status: 'pending_permission'
+    }]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '批准并继续任务' }));
+    await vi.waitFor(() => expect(fetcher.mock.calls.some(([path]) => String(path).endsWith('/agent-loops'))).toBe(true));
+    expect(screen.getByRole('button', { name: '批准并继续任务' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '仅批准' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '拒绝' })).toBeDisabled();
+
+    await act(async () => { resolveLoop?.(json({ status: 'completed', steps: 1, last_step: null })); });
+  });
   it('refreshes trace and approves permissions', async () => {
     const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
       if (input.endsWith('/trace')) return Promise.resolve(json([{ run_id: 'run_1', sequence: 2, type: 'tool.requested', payload: {} }]));
@@ -362,10 +401,26 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新轨迹' }));
     expect(await screen.findByText('tool.requested')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '批准' }));
+    fireEvent.click(screen.getByRole('button', { name: '仅批准' }));
     expect(await screen.findByText('applied')).toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([path]) => String(path).endsWith('/agent-loops'))).toBe(false);
   });
 
+  it('does not continue an agent task after the user rejects permission', async () => {
+    const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string) => {
+      if (input.endsWith('/reject')) return json({ request_id: 'tool_reject', status: 'rejected', reason: 'rejected by user', output: null });
+      return json({ records: [], p0_context: { unresolved_failures: [], hard_constraints: [] } });
+    }));
+    localStorage.setItem('bolt.desktop.session', JSON.stringify({ completed: true, workspacePath: 'C:/Projects/Bolt', lastRunId: 'run_reject' }));
+
+    render(<App fetcher={fetcher} initialPendingPermissions={[{
+      id: 'perm_reject', run_id: 'run_reject', request_id: 'tool_reject', tool: 'file.write', operation: 'write', payload: { change_set: { path: 'README.md', diff: '+line' } }, action: 'confirm_with_diff', reason: 'workspace write', status: 'pending_permission'
+    }]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }));
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledWith('/permissions/tool_reject/reject', expect.objectContaining({ method: 'POST' })));
+    expect(fetcher.mock.calls.some(([path]) => String(path).endsWith('/agent-loops'))).toBe(false);
+  });
   it('saves model settings without storing api keys locally', async () => {
     const fetcher = vi.fn().mockImplementation(withCoreDefaults(async (input: string, init?: RequestInit) => {
       if (init?.method === 'POST') return Promise.resolve(json({ provider: 'openai-compatible', base_url: 'http://llm', model: 'gpt-test', temperature: 0.2, has_api_key: true }));
