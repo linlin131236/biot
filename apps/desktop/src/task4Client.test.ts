@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { fetchHarnessChanges, fetchHarnessWorktree, fetchMcpServers, fetchPermissionAudit, fetchSandboxStatus } from './task4Client';
+import { fetchHarnessChanges, fetchHarnessWorktree, fetchMcpServers, fetchPermissionAudit, fetchSandboxStatus, fetchRunTerminalOutput, fetchRunTerminalSessions, killRunTerminal, writeRunTerminalStdin } from './task4Client';
 
 describe('Task 4 desktop client', () => {
   it('uses fixed, encoded Core routes and leaves approval decisions to Core', async () => {
@@ -27,5 +27,21 @@ describe('Task 4 desktop client', () => {
 
     await expect(fetchHarnessWorktree(runId, fetcher)).rejects.toThrow('TASK4_RUN_ID_INVALID');
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('uses run-scoped terminal routes and only sends user-confirmed stdin', async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+
+    await fetchRunTerminalSessions('run 1', fetcher);
+    await fetchRunTerminalOutput('run 1', 'terminal_1', fetcher);
+    await writeRunTerminalStdin('run 1', 'terminal_1', 'npm test', fetcher);
+    await killRunTerminal('run 1', 'terminal_1', fetcher);
+
+    expect(fetcher.mock.calls).toEqual([
+      ['/harness/runs/run%201/terminal'],
+      ['/harness/runs/run%201/terminal/terminal_1/output'],
+      ['/harness/runs/run%201/terminal/terminal_1/stdin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'npm test' }) }],
+      ['/harness/runs/run%201/terminal/terminal_1/kill', { method: 'POST' }],
+    ]);
   });
 });

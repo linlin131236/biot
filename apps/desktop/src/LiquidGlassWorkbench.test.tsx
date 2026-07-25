@@ -65,6 +65,12 @@ describe('LiquidGlassWorkbench', () => {
     const approval = screen.getByLabelText('待批准变更');
     expect(within(approval).getByText('待审核补丁：README.md')).toBeInTheDocument();
   });
+
+  it('shows the selected task terminal in the main task surface', () => {
+    render(<LiquidGlassWorkbench {...baseProps} terminalPanel={<div>Agent 终端输出</div>} />);
+
+    expect(screen.getByLabelText('终端工作台')).toHaveTextContent('Agent 终端输出');
+  });
   it('renders an honest unavailable Hermes Runtime state and supports refresh', () => {
     render(<LiquidGlassWorkbench {...baseProps} />);
 

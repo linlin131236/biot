@@ -190,6 +190,7 @@ export function LiquidGlassHome(props: LiquidGlassHomeProps) {
       </section>
 
       {props.approvalPanel ? <section className="biotCockpitPanel biotLiquidBorder" aria-label="待批准变更">{props.approvalPanel}</section> : null}
+      {props.terminalPanel ? <section className="biotCockpitPanel biotLiquidBorder" aria-label="终端工作台">{props.terminalPanel}</section> : null}
 
       <section className="biotTaskCards" aria-label="推荐任务">
         {recommendedTasks.map((task) => (

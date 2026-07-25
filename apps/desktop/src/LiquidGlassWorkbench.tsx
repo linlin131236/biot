@@ -128,6 +128,7 @@ export function LiquidGlassWorkbench(props: LiquidGlassWorkbenchProps) {
             modelPanel={props.modelPanel}
             legacyPanels={props.legacyPanels}
             approvalPanel={props.approvalPanel}
+            terminalPanel={props.terminalPanel}
           />
         ) : (
           <LiquidGlassSettings

@@ -12,6 +12,7 @@ import { fetchRuntimeStatuses, type RuntimeStatus } from './runtimeClient';
 import { decidePermission, evaluateWorkflowReview, executeWorkflowRun, executeWorkflowStep, loadModelSettings, maintainMemory, refreshWorkflow, startWorkflowRun, storeModelSettings, createWorkflowGoal, fetchWorkflowTimeline, loadDesktopSettings, storeDesktopSettings, addWorkspaceToHistory, loadRecentSessions, loadWorkspaceStatus } from './workflowClient';
 import { PanelsSection } from './PanelsSection';
 import { LiquidGlassWorkbench } from './LiquidGlassWorkbench';
+import { RunTerminalPanel } from './RunTerminalPanel';
 import type { ThemeMode } from './LiquidGlassTypes';
 import { fetchProjectProfile, fetchUnfinishedGoals } from './harnessClientAutonomy';
 import { createPanelsApi } from './panelsApi';
@@ -272,6 +273,7 @@ export function App({ fetcher: providedFetcher, initialMemorySnapshot, initialPe
         toolFlow={<ToolFlowPanel hasWorkspace={hasWorkspace} filePath={filePath} setFilePath={setFilePath} oldText={oldText} setOldText={setOldText} newText={newText} setNewText={setNewText} readFile={readFile} submitPatch={submitPatch} />}
         modelPanel={<ModelPanel model={model} setModel={setModel} apiKey={apiKey} setApiKey={setApiKey} saveModel={saveModel} status={state.modelSettingsStatus} />}
         approvalPanel={<PermissionsPanel permissions={state.pendingPermissions} onDecision={onPermission} busy={isStartingRun} />}
+        terminalPanel={<RunTerminalPanel runId={runId} fetcher={fetcher} />}
         legacyPanels={<><PanelsSection runId={runId} goalInfo={goalInfo} unfinishedGoals={unfinishedGoals} workspace={hasWorkspace ? (state.workspacePath || session.workspacePath) : ''} fetcher={fetcher} onGoalChange={handleGoalConsoleChange} api={panelsApi} /><TaskLog state={state} /><TracePanel state={state} /><DogfoodPanel goalInfo={goalInfo} reviewResult={reviewResult} timeline={timeline} /><MemoryPanel snapshot={state.memorySnapshot} /></>}
       />
   );

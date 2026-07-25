@@ -13,6 +13,23 @@ export async function fetchHarnessChanges(runId: string, fetcher: Fetcher): Prom
   return readJson(await fetcher(`/harness/runs/${encodeRunId(runId)}/changes`));
 }
 
+export async function fetchRunTerminalSessions(runId: string, fetcher: Fetcher): Promise<Record<string, unknown>> {
+  return readJson(await fetcher(`/harness/runs/${encodeRunId(runId)}/terminal`));
+}
+
+export async function fetchRunTerminalOutput(runId: string, terminalId: string, fetcher: Fetcher): Promise<Record<string, unknown>> {
+  return readJson(await fetcher(`/harness/runs/${encodeRunId(runId)}/terminal/${encodeTerminalId(terminalId)}/output`));
+}
+
+export async function writeRunTerminalStdin(runId: string, terminalId: string, text: string, fetcher: Fetcher): Promise<Record<string, unknown>> {
+  if (!text || text.length > 65536) throw new Error('TASK4_TERMINAL_INPUT_INVALID');
+  return readJson(await fetcher(`/harness/runs/${encodeRunId(runId)}/terminal/${encodeTerminalId(terminalId)}/stdin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) }));
+}
+
+export async function killRunTerminal(runId: string, terminalId: string, fetcher: Fetcher): Promise<Record<string, unknown>> {
+  return readJson(await fetcher(`/harness/runs/${encodeRunId(runId)}/terminal/${encodeTerminalId(terminalId)}/kill`, { method: 'POST' }));
+}
+
 export async function fetchPermissionAudit(fetcher: Fetcher): Promise<PermissionAudit> {
   return readJson(await fetcher('/permission-audit/events'));
 }
@@ -30,6 +47,11 @@ function encodeRunId(runId: string): string {
     throw new Error('TASK4_RUN_ID_INVALID');
   }
   return encodeURIComponent(runId);
+}
+
+function encodeTerminalId(terminalId: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/.test(terminalId)) throw new Error('TASK4_TERMINAL_ID_INVALID');
+  return encodeURIComponent(terminalId);
 }
 
 async function readJson<T>(response: Response): Promise<T> {
